@@ -1,6 +1,6 @@
 # Adversarial Attacks & Defense on CIFAR-10
 
-**Live demo:** [Open the app](PASTE_YOUR_STREAMLIT_LINK_HERE)
+**Live demo:** [Open the app](https://ai-project-xeik6jqzvxevu53zwyncef.streamlit.app/)
 
 This project shows how tiny, invisible pixel changes (adversarial attacks) can fool an image classifier, and how **adversarial training** makes a model more robust.
 
