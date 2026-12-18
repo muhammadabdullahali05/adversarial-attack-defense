@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Learn · Adversarial ML Lab</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27 fill=%27none%27 stroke=%27%234f46e5%27 stroke-width=%272.2%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Cpath d=%27M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6l7-3z%27/%3E%3Cpath d=%27M9 12l2 2 4-4%27/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<header><div class="wrap">
+  <a class="brand" href="/"><span class="logo"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path pathLength="1" d="M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6l7-3z"/><path pathLength="1" d="M9 12l2 2 4-4"/></svg></span>Adversarial ML Lab</a>
+  <nav><a href="/">Playground</a><a href="/learn" class="active">Learn</a></nav>
+</div></header>
+
+<main class="wrap">
+  <section class="hero">
+    <span class="eyebrow">Learn in 5 minutes</span>
+    <h1>Adversarial attacks, explained simply</h1>
+    <p>Why tiny changes that people can't see can completely fool an image classifier, and how we can defend against it.</p>
+    <div class="toc"><a href="#what">What is it?</a><a href="#why">Why it works</a><a href="#fgsm">FGSM</a><a href="#pgd">PGD</a><a href="#defense">Defense</a><a href="#project">This project</a><a href="#terms">Glossary</a></div>
+  </section>
+
+  <article class="prose">
+    <h2 id="what">What is an adversarial attack?</h2>
+    <p>An image classifier looks at a picture and says what is in it, for example "cat, 92% sure". An <b>adversarial attack</b> changes the picture by a tiny amount, so small that a person sees the same cat, but the model now says "dog" or "truck" with high confidence.</p>
+    <div class="callout">Think of it like an optical illusion designed for one specific AI. It doesn't fool people, but it reliably fools that model.</div>
+
+    <h2 id="why">Why does it work?</h2>
+    <p>A neural network decides based on thousands of small patterns in the pixels. If you know which direction to nudge each pixel to make the wrong answer more likely, you can add up thousands of tiny nudges into one big effect. The model's <b>gradient</b> tells us exactly that direction, so an attacker who has the model can compute the "worst possible" noise.</p>
+    <p>That is also why <b>random</b> noise of the same size does almost nothing. Try the "Random" option in the playground: the noise is just as strong, but it doesn't point in a harmful direction.</p>
+
+    <h2 id="fgsm">FGSM: one big step</h2>
+    <p>The <b>Fast Gradient Sign Method</b> asks the model: "for each pixel, which way should it move to make you more wrong?" Then it moves every pixel by exactly ε in that direction, all at once.</p>
+    <div class="card"><code>x_adv = x + ε · sign(∇ₓ loss)</code><p class="sub" style="margin:8px 0 0">x is the image, ε is the attack strength, and ∇ₓ loss is the gradient: how the error changes when each pixel changes.</p></div>
+
+    <h2 id="pgd">PGD: many small steps</h2>
+    <p><b>Projected Gradient Descent</b> is FGSM repeated. It takes 10 small steps, checks the gradient again after each one, and keeps the total change within ε. Because it can correct its course, PGD is stronger than FGSM and is the standard way to test whether a model is truly robust.</p>
+
+    <h2 id="defense">How do we defend?</h2>
+    <div class="cmp">
+      <div class="card"><h3>Adversarial training</h3><p>Show the model attacked images during training, labelled with the right answer, so it learns to ignore the noise. This is what our robust model uses.</p></div>
+      <div class="card"><h3>Input cleaning</h3><p>JPEG compression or a light blur can wash out some noise before the model sees it. Cheap, but a smart attacker can work around it.</p></div>
+      <div class="card"><h3>The trade-off</h3><p>Robust models are usually a bit less accurate on normal, clean images. Safety costs some accuracy.</p></div>
+    </div>
+
+    <h2 id="project">What this project does</h2>
+    <ol>
+      <li><b>Normal model:</b> a ResNet-18 trained on CIFAR-10 (60,000 small 32×32 pictures in 10 classes) for 15 epochs.</li>
+      <li><b>Attack:</b> FGSM and PGD with strength up to ε = 8/255, which drop the normal model's accuracy sharply.</li>
+      <li><b>Defense:</b> a second ResNet-18 trained on clean plus FGSM-attacked images (adversarial training).</li>
+      <li><b>Compare:</b> both models on clean, FGSM and PGD images. The playground lets you repeat this on your own pictures.</li>
+    </ol>
+    <p>Grad-CAM heatmaps in the playground show <i>where</i> in the picture the model is looking. After a successful attack the focus often jumps to meaningless areas.</p>
+
+    <h2 id="terms">Glossary</h2>
+    <ul>
+      <li><b>ε (epsilon):</b> the most any single pixel may change. 8/255 means about 3% of the full brightness range.</li>
+      <li><b>White-box attack:</b> the attacker knows the model and its gradients. All attacks here are white-box.</li>
+      <li><b>Confidence:</b> the probability the model gives its answer, from 0% to 100%.</li>
+      <li><b>Robustness:</b> how well a model keeps the right answer under attack.</li>
+      <li><b>Grad-CAM:</b> a heatmap of which image regions most influenced the prediction.</li>
+    </ul>
+    <p style="margin-top:32px"><a class="btn primary" href="/" style="width:auto;display:inline-flex">Try it in the playground →</a></p>
+  </article>
+</main>
+</body>
+</html>
