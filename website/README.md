@@ -74,6 +74,6 @@ Use `eps=0` for "Test as-is" (no attack added).
 | `POST /api/sweep` | confidence for ε = 0, 2, …, 16 for both models |
 | `POST /api/report` | PDF report |
 
-Part of the [AI-project](https://github.com/muhammadabdullahali05/AI-project) repo, which also has the Streamlit version.
+Part of the [adversarial-attack-defense](https://github.com/muhammadabdullahali05/adversarial-attack-defense) repo, which also has the Streamlit version.
 
 Author: **Muhammad Abdullah Ali**
