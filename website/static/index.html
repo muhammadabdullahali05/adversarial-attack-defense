@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Adversarial ML Lab · Can a few pixels fool an AI?</title>
+<meta name="description" content="Attack a CIFAR-10 image classifier with FGSM and PGD and see how adversarial training makes it robust.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27 fill=%27none%27 stroke=%27%234f46e5%27 stroke-width=%272.2%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Cpath d=%27M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6l7-3z%27/%3E%3Cpath d=%27M9 12l2 2 4-4%27/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<header><div class="wrap">
+  <a class="brand" href="/"><span class="logo"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path pathLength="1" d="M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6l7-3z"/><path pathLength="1" d="M9 12l2 2 4-4"/></svg></span>Adversarial ML Lab</a>
+  <nav><a href="/" class="active">Playground</a><a href="/learn">Learn</a></nav>
+</div></header>
+
+<main class="wrap">
+  <section class="hero">
+    <span class="eyebrow">Interactive demo</span>
+    <h1>Can a few invisible pixels fool an AI?</h1>
+    <p>Upload a picture, attack it, and compare a normal image classifier with one hardened by adversarial training. Both are ResNet-18 models trained on CIFAR-10.</p>
+  </section>
+
+  <div class="grid">
+    <!-- controls -->
+    <aside class="card controls">
+      <h2>Set up the attack</h2>
+      <p class="sub">Works best with a plane, car, bird, cat, deer, dog, frog, horse, ship or truck.</p>
+
+      <div class="drop" id="drop" tabindex="0" role="button" aria-label="Upload an image">
+        <img id="preview" alt="Your image">
+        <div class="hint"><div style="font-size:24px">⇪</div><b>Click to upload</b> or drag an image here<br>PNG, JPG or WebP, up to 8 MB</div>
+        <input type="file" id="file" accept="image/*" hidden>
+      </div>
+
+      <label class="lbl">What do you want to do?</label>
+      <div class="seg two" id="mode">
+        <button data-v="attack" class="on" title="Add an attack to your picture and compare the models">Attack my image</button>
+        <button data-v="test" title="Check a picture as it is, for example one that was already attacked somewhere else">Test as-is</button>
+      </div>
+      <p class="note" id="testNote" hidden>Nothing is added to your picture. Both models just classify it, so you can check an image that was already attacked somewhere else.</p>
+
+      <div id="attackControls">
+      <label class="lbl">Attack</label>
+      <div class="seg" id="attack">
+        <button data-v="fgsm" class="on" title="Fast Gradient Sign Method: one big step">FGSM</button>
+        <button data-v="pgd" title="Projected Gradient Descent: 10 small steps, stronger">PGD</button>
+        <button data-v="noise" title="Random noise of the same size, for comparison">Random</button>
+      </div>
+
+      <label class="lbl" for="eps">Strength</label>
+      <div class="range-row"><span>ε = <b id="epsv">8</b>/255</span><span id="epsHint">visible? barely</span></div>
+      <input type="range" id="eps" min="0" max="16" step="1" value="8">
+
+      <label class="lbl" for="defense">Defense on the input</label>
+      <select id="defense">
+        <option value="none">None</option>
+        <option value="jpeg">JPEG compression</option>
+        <option value="blur">Light blur</option>
+      </select>
+      </div>
+
+      <button class="btn primary" id="run" style="margin-top:20px" disabled><span class="spinner"></span><span id="runLabel">Run attack</span></button>
+      <button class="btn ghost" id="pdf" disabled><span>Download PDF report</span></button>
+      <div class="error" id="err"></div>
+      <p class="note">Each attack is built against the model it is tested on (white-box). Images are shrunk to 32×32, the size the models were trained on.</p>
+    </aside>
+
+    <!-- results -->
+    <section class="stack" id="results">
+      <div class="card" id="empty">
+        <h2>How it works</h2>
+        <p class="sub">Three steps, about one second each.</p>
+        <div class="steps">
+          <div class="step"><span class="num">1</span><h3>Add a picture</h3><p>Upload a photo of a plane, car, bird, cat, deer, dog, frog, horse, ship or truck.</p></div>
+          <div class="step"><span class="num">2</span><h3>Attack it</h3><p>Pick FGSM or PGD and set the strength. The changes are tiny, often invisible to you.</p></div>
+          <div class="step"><span class="num">3</span><h3>Compare</h3><p>See which model gets fooled, where each one looks, and download a PDF report.</p></div>
+        </div>
+      </div>
+
+      <div id="out" hidden class="stack">
+        <div class="card"><p class="summary" id="summary"></p></div>
+
+        <div class="card">
+          <h2>What the models see</h2>
+          <p class="sub" id="imgsSub">The noise is amplified ×10 so you can see it. In the real attacked image it is almost invisible.</p>
+          <div class="imgs">
+            <figure><img id="i-orig" alt=""><figcaption>Original</figcaption></figure>
+            <figure id="f-noise"><img id="i-noise" alt=""><figcaption>Noise added (×10)</figcaption></figure>
+            <figure id="f-nadv"><img id="i-nadv" alt=""><figcaption>Attacked · normal model</figcaption></figure>
+            <figure id="f-radv"><img id="i-radv" alt=""><figcaption>Attacked · robust model</figcaption></figure>
+          </div>
+        </div>
+
+        <div class="models">
+          <div class="model normal card" id="m-normal"></div>
+          <div class="model robust card" id="m-robust"></div>
+        </div>
+
+        <div class="card">
+          <h2>Where the models look</h2>
+          <p class="sub">Grad-CAM heatmaps. Red areas pushed the model hardest toward its answer.</p>
+          <div class="tabs" id="camTabs"><button data-v="normal" class="on">Normal model</button><button data-v="robust">Robust model</button></div>
+          <div class="imgs" style="grid-template-columns:repeat(2,1fr);max-width:440px">
+            <figure><img id="c-before" alt=""><figcaption>Before attack</figcaption></figure>
+            <figure id="f-cafter"><img id="c-after" alt=""><figcaption>After attack</figcaption></figure>
+          </div>
+        </div>
+
+        <div class="card chart">
+          <h2>Confidence vs attack strength</h2>
+          <p class="sub">How sure each model stays about its original answer as ε grows. Hollow dots mean the answer flipped at that strength.</p>
+          <div id="chart"><p class="hint">Calculating…</p></div>
+          <div class="legend"><span><i style="background:var(--normal)"></i>Normal model</span><span><i style="background:var(--robust)"></i>Robust model</span></div>
+        </div>
+      </div>
+    </section>
+  </div>
+</main>
+
+<script src="/app.js"></script>
+</body>
+</html>
