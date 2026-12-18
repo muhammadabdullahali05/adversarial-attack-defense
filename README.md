@@ -59,8 +59,8 @@ website/            Adversarial ML Lab website (FastAPI + HTML/CSS/JS, Dockerfil
 
 Get the code:
 ```bash
-git clone https://github.com/muhammadabdullahali05/AI-project.git
-cd AI-project
+git clone https://github.com/muhammadabdullahali05/adversarial-attack-defense.git
+cd adversarial-attack-defense
 ```
 
 Streamlit app:
