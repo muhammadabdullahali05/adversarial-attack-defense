@@ -10,6 +10,8 @@ pinned: false
 
 # Adversarial ML Lab
 
+**Live website:** https://adversarial-attack-defense-hhqs4tdmu4cq6mevidwdft.streamlit.app/
+
 A website that shows how tiny, invisible pixel changes fool an image classifier, and how adversarial training defends against it. Two ResNet-18 models trained on CIFAR-10: a **normal** model and a **robust** (adversarially trained) one.
 
 **Features**
@@ -35,32 +37,40 @@ Browser (HTML/CSS/JS)  ──upload image──►  FastAPI server (Python)
 Your trained models are just files. The server loads them directly with `torch.load`, the same way your Streamlit app does, so there is no outside AI service and no API key. One server serves both the website and the `/api/...` endpoints.
 
 ```
+streamlit_app.py the Streamlit version (this is what runs on the live website)
 app/ml.py        model, FGSM, PGD, defenses, Grad-CAM (same code as the notebook)
 app/report.py    PDF report (ReportLab)
 app/main.py      FastAPI routes: /api/analyze, /api/sweep, /api/report
 static/          index.html (playground), learn.html, styles.css, app.js
 models/          clean_model.pt and robust_model.pt (if empty, the server uses the copies one folder up)
-Dockerfile       for Hugging Face Spaces or any Docker host
+Dockerfile       for any Docker host
 ```
 
 ## Run on your computer
 
+The easy way (Streamlit):
 ```bash
 pip install -r requirements.txt
+streamlit run streamlit_app.py
+```
+
+Or the FastAPI + HTML version:
+```bash
 uvicorn app.main:app --port 7860
 ```
 Open http://127.0.0.1:7860 and keep the terminal open while you use it (closing it or pressing Ctrl+C stops the site).
 
 The server looks for the models in `models/` first, then in the folder above (the top of the GitHub repo), so you don't need two copies.
 
-## Deploy free on Hugging Face Spaces
+## Deploy free on Streamlit Community Cloud
 
-1. Sign in at huggingface.co and click **New → Space**.
-2. Name it (for example `adversarial-ml-lab`), choose **Docker** → **Blank**, hardware **CPU basic (free)**, then **Create Space**.
-3. In the Space, open **Files → Add file → Upload files** and upload everything in this folder, keeping the folders (`app/`, `static/`, `models/`, `Dockerfile`, `requirements.txt`, `README.md`). Put both `.pt` files inside `models/` (copy them from the top folder of the repo if `models/` is empty). The web uploader handles the large model files for you.
-4. Click **Commit**. The Space builds for a few minutes, then your site is live at `https://huggingface.co/spaces/<your-username>/<space-name>`.
+1. Sign in at [share.streamlit.io](https://share.streamlit.io) with GitHub and click **Create app**.
+2. Pick the repo `muhammadabdullahali05/adversarial-attack-defense`, branch `main`, main file path `website/streamlit_app.py`.
+3. Click **Deploy**. The first build takes a few minutes because it installs PyTorch.
 
-The free CPU tier sleeps after about 48 hours without visitors and wakes on the next visit (first load then takes about 30 seconds).
+The free tier puts the app to sleep when nobody uses it; the next visitor clicks a button to wake it up.
+
+Hugging Face Docker Spaces now need a paid plan, so the `Dockerfile` is meant for other Docker hosts.
 
 ## API
 

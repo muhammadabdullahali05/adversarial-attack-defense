@@ -2,16 +2,25 @@
 
 Can a few invisible pixel changes fool an AI? This project shows that they can, and how **adversarial training** makes an image classifier much harder to fool.
 
-**Live Streamlit app:** [Open the app](https://ai-project-xeik6jqzvxevu53zwyncef.streamlit.app/)
+## 🚀 Live demo
 
-The project has two parts that share the same two trained models:
+- **Live website (Adversarial ML Lab):** https://adversarial-attack-defense-hhqs4tdmu4cq6mevidwdft.streamlit.app/
+- **Live Streamlit app (simple version):** https://ai-project-xeik6jqzvxevu53zwyncef.streamlit.app/
 
-| Part | What it is | Where it runs |
-|------|------------|---------------|
-| **Streamlit app** (`app.py`) | A quick demo: upload an image, attack it, compare both models | Streamlit Cloud (link above) |
-| **Adversarial ML Lab website** (`website/`) | A full website with more features (see below) | Hugging Face Spaces or any Docker host |
+Upload a picture, attack it with FGSM or PGD, and watch a normal model get fooled while the robust model holds its answer. No sign-up or API key needed.
 
-Both run on their own and don't affect each other.
+> The free Streamlit tier puts the app to sleep when nobody uses it. If you see a "wake up" button, click it and wait about 30 seconds.
+
+## What you can do in the app
+- **Attack my image**: pick FGSM, PGD or random noise and set the strength ε (0 to 16, in 1/255).
+- **Test as-is**: check a picture without adding anything, for example one that was already attacked somewhere else. If the two models disagree, the normal model was probably fooled.
+- Side-by-side predictions with top-5 confidence bars and a **Fooled / Held** verdict for each model.
+- The original image, the amplified noise, and the attacked images.
+- **Grad-CAM heatmaps** showing where each model looks before and after the attack.
+- A **confidence vs attack strength** chart.
+- Input defenses: **JPEG compression** or **light blur**.
+- One-click **PDF report** of the whole analysis.
+- A **Learn** tab that explains adversarial attacks in plain words.
 
 ## What the project does
 - Trains a **ResNet-18** on CIFAR-10 (airplane, automobile, bird, cat, deer, dog, frog, horse, ship, truck).
@@ -35,24 +44,29 @@ Both run on their own and don't affect each other.
 
 *(Numbers come from the Phase 3 cell of the training notebook.)*
 
-## The website: Adversarial ML Lab
-- **Attack my image**: pick FGSM, PGD or random noise and set the strength ε.
-- **Test as-is**: check a picture without adding anything, for example one that was already attacked somewhere else.
-- Side-by-side predictions with top-5 confidence bars and a "Fooled / Held" verdict for each model.
-- Grad-CAM heatmaps showing where each model looks.
-- Confidence vs attack strength chart (ε from 0 to 16).
-- Input defenses: JPEG compression or light blur.
-- One-click **PDF report**, and a **Learn** page that explains adversarial attacks in plain words.
+## Three ways to run it
+All three use the same two trained models (`clean_model.pt`, `robust_model.pt`) and don't affect each other.
 
-Built with FastAPI (Python) and plain HTML/CSS/JS. No API key is needed: the server loads the `.pt` model files itself. Details are in [`website/README.md`](website/README.md).
+| Version | File | Where it runs |
+|---------|------|---------------|
+| **Adversarial ML Lab (Streamlit)** | `website/streamlit_app.py` | [Streamlit Cloud](https://adversarial-attack-defense-hhqs4tdmu4cq6mevidwdft.streamlit.app/) (the live demo above) |
+| **Adversarial ML Lab (website)** | `website/` (FastAPI + HTML/CSS/JS) | Hugging Face Spaces or any Docker host, see [`website/README.md`](website/README.md) |
+| **Quick demo** | `app.py` | [Streamlit Cloud](https://ai-project-xeik6jqzvxevu53zwyncef.streamlit.app/) (simple version) |
 
 ## Project files
 ```
-app.py              Streamlit app
-requirements.txt    Streamlit app dependencies
-clean_model.pt      normally trained model
-robust_model.pt     adversarially trained model
-website/            Adversarial ML Lab website (FastAPI + HTML/CSS/JS, Dockerfile)
+app.py                     quick Streamlit demo
+requirements.txt           quick demo dependencies
+clean_model.pt             normally trained model
+robust_model.pt            adversarially trained model
+website/
+  streamlit_app.py         Adversarial ML Lab, Streamlit version (live demo)
+  app/ml.py                model, FGSM, PGD, defenses, Grad-CAM
+  app/report.py            PDF report
+  app/main.py              FastAPI routes for the website version
+  static/                  website pages (HTML/CSS/JS)
+  requirements.txt         dependencies for both Lab versions
+  Dockerfile               for Hugging Face Spaces or any Docker host
 ```
 
 ## Run locally
@@ -63,13 +77,14 @@ git clone https://github.com/muhammadabdullahali05/adversarial-attack-defense.gi
 cd adversarial-attack-defense
 ```
 
-Streamlit app:
+Adversarial ML Lab (Streamlit):
 ```bash
+cd website
 pip install -r requirements.txt
-streamlit run app.py
+streamlit run streamlit_app.py
 ```
 
-Website:
+Adversarial ML Lab (website):
 ```bash
 cd website
 pip install -r requirements.txt
@@ -77,8 +92,20 @@ uvicorn app.main:app --port 7860
 ```
 Then open http://127.0.0.1:7860 and keep the terminal open while you use it.
 
+Quick demo:
+```bash
+pip install -r requirements.txt
+streamlit run app.py
+```
+
+## Deploy your own copy on Streamlit Cloud
+1. Fork this repo on GitHub.
+2. Go to [share.streamlit.io](https://share.streamlit.io), click **Create app**, and pick your fork.
+3. Set the branch to `main` and the main file path to `website/streamlit_app.py`.
+4. Click **Deploy**. The first build takes a few minutes because it installs PyTorch.
+
 ## Tech stack
-Python · PyTorch · Torchvision · Streamlit · FastAPI · ReportLab · Google Colab (T4 GPU)
+Python · PyTorch · Torchvision · Streamlit · Altair · FastAPI · ReportLab · Google Colab (T4 GPU)
 
 ## Author
 **Muhammad Abdullah Ali** · [GitHub](https://github.com/muhammadabdullahali05)
