@@ -1,0 +1,27 @@
+[
+  {
+    "file": "cat.png",
+    "label": "cat",
+    "cifar10_test_index": 0
+  },
+  {
+    "file": "ship.png",
+    "label": "ship",
+    "cifar10_test_index": 1
+  },
+  {
+    "file": "frog.png",
+    "label": "frog",
+    "cifar10_test_index": 4
+  },
+  {
+    "file": "automobile.png",
+    "label": "automobile",
+    "cifar10_test_index": 6
+  },
+  {
+    "file": "airplane.png",
+    "label": "airplane",
+    "cifar10_test_index": 3
+  }
+]

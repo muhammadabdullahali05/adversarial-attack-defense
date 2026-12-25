@@ -7,6 +7,6 @@ python-multipart
 reportlab
 pillow
 numpy
-streamlit
+streamlit>=1.50
 altair
 pandas

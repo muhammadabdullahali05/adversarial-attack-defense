@@ -1,105 +1,117 @@
-"""Adversarial ML Lab, Streamlit version.
+"""Adversarial ML Lab: Streamlit app (entry point: website/streamlit_app.py).
 
-Same features as the FastAPI website, reusing its code (app/ml.py and app/report.py),
-so it can run for free on Streamlit Community Cloud.
-Deploy with main file path: website/streamlit_app.py
+The machine-learning code lives in app/ml.py (models, FGSM, PGD, defenses, Grad-CAM) and
+app/report.py (PDF). This file is the user interface; ui/ holds the design system and charts.
 """
 import hashlib
+import io
+import json
 import os
 import re
 import sys
+import time
 
-import altair as alt
 import pandas as pd
 import streamlit as st
 import torch
 import torch.nn.functional as F
+from PIL import Image
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
 from app import ml  # noqa: E402
 from app.report import build_pdf  # noqa: E402
+from ui import charts  # noqa: E402
+from ui import components as ui  # noqa: E402
+from ui.theme import chart_palette, inject_css, palette  # noqa: E402
 
-# The free Streamlit server has a small CPU share. Using more threads than that
-# makes PyTorch slower and gets the app throttled, so keep it at 2.
+# The free Streamlit Cloud server has a small CPU share; more threads only slow PyTorch down.
 torch.set_num_threads(2)
 
-st.set_page_config(page_title="Adversarial ML Lab", page_icon="🛡️", layout="wide",
+st.set_page_config(page_title="Adversarial ML Lab", page_icon="🔲", layout="wide",
                    initial_sidebar_state="collapsed", menu_items={})
 
-NORMAL_C, ROBUST_C = "#e11d48", "#2563eb"
-NAMES = {"normal": "Normal model", "robust": "Robust model"}
-MODEL_DOMAIN = list(NAMES.values())
-MODEL_SCALE = alt.Scale(domain=MODEL_DOMAIN, range=[NORMAL_C, ROBUST_C])
-ATTACK_LABELS = {"FGSM": "fgsm", "PGD": "pgd", "Random noise": "noise"}
-DEFENSE_LABELS = {"None": "none", "JPEG compression": "jpeg", "Light blur": "blur"}
+GITHUB_URL = ""  # set to your repository URL to show a GitHub button in the nav bar
+NAMES = {"normal": "Standard model", "robust": "Robust model"}
+ATTACKS = {"FGSM": "fgsm", "PGD": "pgd", "Random noise": "noise"}
+ATTACK_HELP = {
+    "FGSM": "Fast Gradient Sign Method: one step that moves every pixel by ε in the direction that hurts the model most.",
+    "PGD": "Projected Gradient Descent: 10 smaller FGSM-style steps, kept within ε. Stronger than FGSM.",
+    "Random noise": "Random ±ε noise of the same size. A baseline that shows random changes barely matter.",
+}
+DEFENSES = {"None": "none", "JPEG compression": "jpeg", "Light blur": "blur"}
+DEFENSE_HELP = {
+    "None": "The model sees the attacked image as it is.",
+    "JPEG compression": "The attacked image is saved as JPEG (quality 60) before the model sees it. This washes out some noise.",
+    "Light blur": "A light Gaussian blur (radius 0.6) is applied before the model sees it.",
+}
+DEFAULTS = {"mode": "Attack image", "attack": "FGSM", "eps": 8, "defense": "None"}
 SWEEP_EPS = [0, 2, 4, 6, 8, 10, 12, 14, 16]
+SAMPLES_DIR = os.path.join(HERE, "assets", "samples")
 
-# Accuracy measured on 1,000 random CIFAR-10 test images (seed 0), ε in 1/255.
+# Fixed benchmark: accuracy on 1,000 random CIFAR-10 test images (seed 0), white-box attacks, ε in 1/255.
 BENCH = pd.DataFrame([
-    ("Normal model", "Clean images", 92.6), ("Robust model", "Clean images", 84.6),
-    ("Normal model", "FGSM ε=8", 5.3), ("Robust model", "FGSM ε=8", 49.6),
-    ("Normal model", "PGD ε=8", 0.0), ("Robust model", "PGD ε=8", 38.8),
+    ("Standard model", "Clean", 92.6), ("Robust model", "Clean", 84.6),
+    ("Standard model", "FGSM ε=8", 5.3), ("Robust model", "FGSM ε=8", 49.6),
+    ("Standard model", "PGD ε=8", 0.0), ("Robust model", "PGD ε=8", 38.8),
 ], columns=["Model", "Test", "Accuracy"])
 JPEG_BENCH = pd.DataFrame([
-    ("Normal model", "No defense", 0.0), ("Robust model", "No defense", 38.8),
-    ("Normal model", "JPEG compression", 38.6), ("Robust model", "JPEG compression", 46.4),
-], columns=["Model", "Defense", "Accuracy"])
+    ("Standard model", "PGD ε=8, no defense", 0.0), ("Robust model", "PGD ε=8, no defense", 38.8),
+    ("Standard model", "PGD ε=8 + JPEG", 38.6), ("Robust model", "PGD ε=8 + JPEG", 46.4),
+], columns=["Model", "Test", "Accuracy"])
 
-st.markdown("""
-<style>
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
-html, body, .stApp, .stMarkdown, button, input, select, textarea { font-family: 'Inter', sans-serif; }
-/* hide Streamlit's top toolbar (GitHub / Fork / menu) and footer */
-header[data-testid="stHeader"], [data-testid="stToolbar"], [data-testid="stDecoration"],
-.stAppDeployButton, #MainMenu, footer, .hero [data-testid="stHeaderActionElements"] { display: none !important; }
-.block-container { padding-top: 1.6rem; padding-bottom: 3rem; max-width: 1240px; }
-.hero { background: linear-gradient(135deg, #4f46e5 0%, #2563eb 60%, #0ea5e9 100%); border-radius: 20px;
-        padding: 34px 36px; color: #fff; margin-bottom: 18px; }
-.hero .eyebrow { font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; opacity: .85; }
-.hero h1 { color: #fff; font-size: 2.3rem; font-weight: 700; margin: .3rem 0 .5rem; line-height: 1.15; padding: 0; }
-.hero p { color: rgba(255,255,255,.9); font-size: 1.05rem; max-width: 720px; margin: 0; }
-.kpis { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 22px; }
-.kpi { background: rgba(255,255,255,.14); border: 1px solid rgba(255,255,255,.25); border-radius: 14px; padding: 12px 16px; }
-.kpi b { display: block; font-size: 1.6rem; font-weight: 700; }
-.kpi span { font-size: 13px; opacity: .9; }
-.card { border: 1px solid #e2e8f0; border-radius: 16px; padding: 18px 20px; background: #fff;
-        box-shadow: 0 1px 2px rgba(15,23,42,.04); }
-.summary { background: #eef2ff; border: 1px solid #c7d2fe; border-radius: 14px; padding: 14px 18px;
-           color: #1e1b4b; font-size: 1.02rem; margin-bottom: 6px; }
-.verdict { border-radius: 16px; padding: 16px 18px; border: 1px solid #e2e8f0; background: #fff; height: 100%; }
-.verdict .top { display: flex; justify-content: space-between; align-items: center; }
-.verdict h4 { margin: 0; font-size: 1rem; color: #0f172a; padding: 0; }
-.verdict .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 8px; }
-.badge { font-size: 12px; font-weight: 600; padding: 3px 10px; border-radius: 99px; }
-.badge.ok { background: #dcfce7; color: #166534; } .badge.bad { background: #ffe4e6; color: #9f1239; }
-.badge.info { background: #e0e7ff; color: #3730a3; }
-.flow { margin-top: 12px; font-size: 15px; color: #0f172a; }
-.pill { display: inline-block; background: #f1f5f9; border-radius: 99px; padding: 4px 12px; font-weight: 600; }
-.arrow { color: #94a3b8; margin: 0 8px; }
-.muted { color: #64748b; font-size: 13px; }
-.good { color: #15803d; font-weight: 600; } .bad { color: #be123c; font-weight: 600; }
-.step { border: 1px solid #e2e8f0; border-radius: 14px; padding: 16px; height: 100%; background: #fff; }
-.step .n { display: inline-flex; width: 26px; height: 26px; border-radius: 50%; background: #eef2ff; color: #4f46e5;
-           font-weight: 700; align-items: center; justify-content: center; margin-bottom: 8px; }
-.step h4 { margin: 0 0 4px; font-size: 1rem; padding: 0; } .step p { margin: 0; color: #64748b; font-size: 14px; }
-div[data-testid="stTabs"] button p { font-size: 15px; font-weight: 600; }
-@media (max-width: 760px) { .kpis { grid-template-columns: 1fr; } .hero h1 { font-size: 1.7rem; } }
-</style>
-""", unsafe_allow_html=True)
+T = palette()        # CSS variables for custom HTML (follow light/dark instantly)
+CT = chart_palette()  # fixed colours for charts that read well in both modes
+inject_css()
 
 
-# ---------------------------------------------------------------- compute
-@st.cache_resource(show_spinner="Loading the models (only the first time)…")
+# ---------------------------------------------------------------- state
+def init_state():
+    s = st.session_state
+    s.setdefault("page", "Playground")
+    s.setdefault("cfg", dict(DEFAULTS))
+    s.setdefault("history", [])
+    s.setdefault("result", None)
+    s.setdefault("source", None)        # ("sample", file) or ("upload", sha1)
+    s.setdefault("last_upload", None)
+
+
+init_state()
+ss = st.session_state
+
+
+# ---------------------------------------------------------------- compute (cached)
+@st.cache_resource(show_spinner=False)
 def load_models():
     return ml.get_models()
 
 
-def batched_sweep(m, x, y, attack, defense):
-    """Confidence in the original answer for every ε at once (one batch instead of 9 runs).
-    PGD uses 5 steps here to keep the chart fast on the free server."""
+@st.cache_data(show_spinner=False)
+def load_samples():
+    path = os.path.join(SAMPLES_DIR, "manifest.json")
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding="utf-8") as f:
+        items = json.load(f)
+    out = []
+    for it in items:
+        fp = os.path.join(SAMPLES_DIR, it["file"])
+        if os.path.exists(fp):
+            with open(fp, "rb") as f:
+                out.append({**it, "bytes": f.read()})
+    return out
+
+
+@st.cache_data(show_spinner=False, max_entries=32)
+def run_attack(data: bytes, attack: str, eps: int, defense: str):
+    load_models()
+    return ml.analyze(ml.load_image(data), attack, eps, defense)
+
+
+def _batched_sweep(m, x, y, attack, defense):
+    """Confidence in the first answer for every ε in one batch. PGD uses 5 steps here to stay fast."""
     n = len(SWEEP_EPS)
-    X = x.repeat(n, 1, 1, 1)
-    Y = y.repeat(n)
+    X, Y = x.repeat(n, 1, 1, 1), y.repeat(n)
     e = torch.tensor(SWEEP_EPS, dtype=X.dtype).view(-1, 1, 1, 1) / 255
     if attack == "pgd":
         xa = (X + torch.empty_like(X).uniform_(-1, 1) * e).clamp(0, 1)
@@ -120,355 +132,578 @@ def batched_sweep(m, x, y, attack, defense):
             "flipped": [bool(v) for v in (p.argmax(1) != y).tolist()]}
 
 
-@st.cache_data(show_spinner=False, max_entries=24)
-def run_analysis(data: bytes, attack: str, eps: int, defense: str, with_sweep: bool):
+@st.cache_data(show_spinner=False, max_entries=32)
+def run_sweep(data: bytes, attack: str, defense: str):
     models = load_models()
     x = ml.load_image(data)
-    res = ml.analyze(x, attack, eps, defense)
-    sw = None
-    if with_sweep:
-        sw = {"eps": SWEEP_EPS}
-        for name, m in models.items():
-            with torch.no_grad():
-                y = ml.probs(m, x).argmax().view(1)
-            sw[name] = batched_sweep(m, x, y, attack, defense)
-    return res, sw
+    out = {"eps": SWEEP_EPS}
+    for key, m in models.items():
+        with torch.no_grad():
+            y = ml.probs(m, x).argmax().view(1)
+        out[key] = _batched_sweep(m, x, y, attack, defense)
+    return out
 
 
 @st.cache_data(show_spinner=False, max_entries=8)
 def make_pdf(data: bytes, attack: str, eps: int, defense: str, filename: str):
-    res, sw = run_analysis(data, attack, eps, defense, True)
-    return build_pdf(res, sw, filename)
+    return build_pdf(run_attack(data, attack, eps, defense), run_sweep(data, attack, defense), filename)
+
+
+@st.cache_data(show_spinner=False, max_entries=8)
+def noise_vs_fgsm(data: bytes):
+    """Learn page: the standard model's confidence under random noise vs FGSM of the same size."""
+    m = load_models()["normal"]
+    x = ml.load_image(data)
+    with torch.no_grad():
+        y = ml.probs(m, x).argmax().view(1)
+    rows = []
+    for name, attack in (("Random noise", "noise"), ("FGSM (adversarial)", "fgsm")):
+        sw = _batched_sweep(m, x, y, attack, "none")
+        rows += [{"Noise": name, "ε": e, "Confidence": c * 100} for e, c in zip(SWEEP_EPS, sw["conf"])]
+    return pd.DataFrame(rows), ml.CLASSES[int(y)]
 
 
 # ---------------------------------------------------------------- helpers
-def esc(s):
-    return str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+def sha(data):
+    return hashlib.sha1(data).hexdigest()
 
 
-def pct(v):
-    return f"{v * 100:.1f}%"
+def current_image():
+    """Returns (bytes, display name, true label or None, source kind)."""
+    src = ss.source
+    samples = load_samples()
+    if src and src[0] == "upload" and ss.get("upload_bytes"):
+        return ss.upload_bytes, ss.upload_name, None, "upload"
+    if samples:
+        pick = next((s for s in samples if src and src[0] == "sample" and s["file"] == src[1]), samples[0])
+        ss.source = ("sample", pick["file"])
+        return pick["bytes"], pick["file"], pick["label"], "sample"
+    return None, None, None, None
 
 
-def verdict_card(key, m, test):
-    color = NORMAL_C if key == "normal" else ROBUST_C
-    if test:
-        badge = '<span class="badge info">Prediction</span>'
-        flow = f'<span class="pill">{esc(m["clean_label"])} · {pct(m["clean_conf"])}</span>'
-    else:
-        badge = ('<span class="badge bad">Fooled</span>' if m["flipped"] else '<span class="badge ok">Held</span>')
-        flow = (f'<span class="pill">{esc(m["clean_label"])} · {pct(m["clean_conf"])}</span><span class="arrow">→</span>'
-                f'<span class="pill">{esc(m["attacked_label"])} · {pct(m["attacked_conf"])}</span>')
-    drop = "" if test else f'<div class="muted" style="margin-top:10px">Confidence in its first answer dropped by <b>{pct(max(m["conf_drop"], 0))}</b></div>'
-    return (f'<div class="verdict"><div class="top"><h4><span class="dot" style="background:{color}"></span>{NAMES[key]}</h4>'
-            f'{badge}</div><div class="flow">{flow}</div>{drop}</div>')
-
-
-def summary_text(res, test):
+def summary_text(res, test, true_label):
     n, b = res["models"]["normal"], res["models"]["robust"]
     if test:
         if n["clean_label"] == b["clean_label"]:
-            return (f"Both models say <b>{esc(n['clean_label'])}</b>. If this picture was attacked, the attack did not "
-                    f"change the answer, or it fooled both models the same way.")
-        return (f"The models disagree: normal says <b>{esc(n['clean_label'])}</b>, robust says "
-                f"<b>{esc(b['clean_label'])}</b>. If this picture was attacked, the normal model was probably fooled "
-                f"and the robust model resisted.")
-    if res["eps"] == 0:
-        return (f"No attack applied (ε = 0). Normal says <b>{esc(n['clean_label'])}</b>, "
-                f"robust says <b>{esc(b['clean_label'])}</b>.")
-    v = lambda m: '<span class="bad">fooled</span>' if m["flipped"] else '<span class="good">held its answer</span>'  # noqa: E731
-    d = f" and {res['defense_name'].lower()} as a defense" if res["defense"] != "none" else ""
-    return (f"With <b>{res['attack_name']}</b> at ε = {res['eps']}/255{d}, the normal model was {v(n)} "
-            f"and the robust model {v(b)}.")
+            s = f"Both models predict <b>{ui.esc(n['clean_label'])}</b>."
+        else:
+            s = (f"The models disagree: the standard model predicts <b>{ui.esc(n['clean_label'])}</b>, the robust model "
+                 f"<b>{ui.esc(b['clean_label'])}</b>. If this picture was attacked somewhere else, a disagreement like this "
+                 f"often means the standard model was fooled.")
+        if true_label:
+            right = [NAMES[k] for k, m in res["models"].items() if m["clean_label"] == true_label]
+            s += f" The true class is <b>{true_label}</b>; " + (
+                f"{' and '.join(right).lower()} {'is' if len(right) == 1 else 'are'} correct." if right else "neither model is correct.")
+        return s
+    parts = []
+    for k, m in res["models"].items():
+        if m["flipped"]:
+            parts.append(f"the {NAMES[k].lower()} changed its answer from <b>{ui.esc(m['clean_label'])}</b> to "
+                         f"<b>{ui.esc(m['attacked_label'])}</b>")
+        else:
+            parts.append(f"the {NAMES[k].lower()} kept <b>{ui.esc(m['clean_label'])}</b> "
+                         f"({ui.pct(m['clean_conf'])} → {ui.pct(max(m['clean_conf'] - m['conf_drop'], 0))} confidence)")
+    d = f" with {res['defense_name'].lower()} as a defense" if res["defense"] != "none" else ""
+    s = f"After a <b>{res['attack_name']}</b> attack at ε = {res['eps']}/255{d}, " + "; ".join(parts) + "."
+    if res["attack"] == "noise":
+        s += " Random noise is not aimed at the model, so it usually changes little."
+    return s
 
 
-def style(chart, height):
-    if height is not None:
-        chart = chart.properties(height=height)
-    return (chart
-            .configure_view(strokeWidth=0)
-            .configure_axis(labelColor="#475569", titleColor="#475569", gridColor="#eef2f7", domainColor="#cbd5e1",
-                            labelFont="Inter", titleFont="Inter", labelFontSize=12, titleFontSize=12)
-            .configure_legend(labelColor="#334155", labelFont="Inter", labelFontSize=12, orient="bottom", title=None,
-                              columnPadding=20, symbolSize=90)
-            .configure_text(font="Inter"))
-
-
-def grouped_bars(df, x, group, value, height=260, fmt=".1f", suffix="%", domain=(0, 100)):
-    """Grouped bars: one colour per model, value labels on top, hover tooltip."""
-    base = alt.Chart(df).encode(
-        x=alt.X(f"{x}:N", title=None, sort=list(dict.fromkeys(df[x])), axis=alt.Axis(labelAngle=0, labelLimit=200)),
-        xOffset=alt.XOffset(f"{group}:N", sort=MODEL_DOMAIN),
-        y=alt.Y(f"{value}:Q", title=f"{value} ({suffix})" if suffix else value,
-                scale=alt.Scale(domain=list(domain))),
-        color=alt.Color(f"{group}:N", scale=MODEL_SCALE),
-        tooltip=[alt.Tooltip(f"{group}:N"), alt.Tooltip(f"{x}:N"), alt.Tooltip(f"{value}:Q", format=fmt)])
-    bars = base.mark_bar(cornerRadiusTopLeft=4, cornerRadiusTopRight=4, width={"band": 0.8})
-    labels = base.mark_text(dy=-7, fontSize=11).encode(text=alt.Text(f"{value}:Q", format=fmt),
-                                                       color=alt.value("#334155"))
-    return style(bars + labels, height)
-
-
-def top5_chart(res, test):
-    """Top-5 class probabilities, one small horizontal bar chart per model."""
-    charts = []
-    for k in ("normal", "robust"):
-        preds = res["models"][k]["clean" if test else "attacked"]
-        df = pd.DataFrame([{"Model": NAMES[k], "Class": p["label"], "Probability": p["prob"] * 100} for p in preds])
-        base = alt.Chart(df).encode(
-            y=alt.Y("Class:N", sort="-x", title=None),
-            x=alt.X("Probability:Q", title="Probability (%)", scale=alt.Scale(domain=[0, 110]),
-                    axis=alt.Axis(values=[0, 25, 50, 75, 100])),
-            tooltip=["Model", "Class", alt.Tooltip("Probability:Q", format=".1f")])
-        bars = base.mark_bar(cornerRadiusTopRight=4, cornerRadiusBottomRight=4, height=16,
-                             color=NORMAL_C if k == "normal" else ROBUST_C)
-        text = base.mark_text(align="left", dx=4, fontSize=11, color="#334155").encode(
-            text=alt.Text("Probability:Q", format=".1f"))
-        charts.append((bars + text).properties(
-            title=alt.Title(NAMES[k], anchor="start", fontSize=13, font="Inter", color="#0f172a"),
-            height=170, width=280))
-    return style(alt.hconcat(*charts, spacing=40), None)
-
-
-def strength_chart(sw, eps_now):
+def comparison_table(res, test, true_label):
     rows = []
-    for k in ("normal", "robust"):
-        for e, c, f in zip(sw["eps"], sw[k]["conf"], sw[k]["flipped"]):
-            rows.append({"Strength ε": e, "Confidence": c * 100, "Model": NAMES[k],
-                         "Answer": "flipped" if f else "kept"})
-    df = pd.DataFrame(rows)
-    base = alt.Chart(df).encode(
-        x=alt.X("Strength ε:Q", title="Attack strength ε (×1/255)", scale=alt.Scale(domain=[0, 16]),
-                axis=alt.Axis(values=SWEEP_EPS)),
-        y=alt.Y("Confidence:Q", title="Confidence in first answer (%)", scale=alt.Scale(domain=[0, 100])),
-        color=alt.Color("Model:N", scale=MODEL_SCALE))
-    line = base.mark_line(strokeWidth=2.5)
-    pts = base.mark_point(size=80, filled=True, opacity=1).encode(
-        shape=alt.Shape("Answer:N", scale=alt.Scale(domain=["kept", "flipped"], range=["circle", "cross"]),
-                        legend=alt.Legend(title=None, orient="bottom", symbolFillColor="#64748b",
-                                          symbolStrokeColor="#64748b", labelExpr="datum.label == 'kept' ? 'answer kept' : 'answer flipped'")),
-        tooltip=["Model", "Strength ε", alt.Tooltip("Confidence:Q", format=".1f"), "Answer"])
-    rule = alt.Chart(pd.DataFrame({"x": [eps_now]})).mark_rule(color="#4f46e5", strokeDash=[4, 4], opacity=.6).encode(x="x:Q")
-    return style(line + pts + rule, 300)
+    for k, m in res["models"].items():
+        new_label = m["clean_label"] if test else m["attacked_label"]
+        new_conf = m["clean_conf"] if test else m["attacked_conf"]
+        row = {"Model": NAMES[k], "Original prediction": m["clean_label"], "Original confidence": m["clean_conf"] * 100}
+        if not test:
+            row.update({"Adversarial prediction": m["attacked_label"], "New confidence": new_conf * 100,
+                        "Prediction change": "Changed" if m["flipped"] else "Unchanged"})
+        if true_label:
+            row["Outcome"] = ("Correct" if new_label == true_label else "Wrong") + f" (true: {true_label})"
+        rows.append(row)
+    return pd.DataFrame(rows)
 
 
-# ---------------------------------------------------------------- page
-st.markdown("""
-<div class="hero">
-  <span class="eyebrow">Adversarial ML Lab · interactive demo</span>
-  <h1>Can a few invisible pixels fool an AI?</h1>
-  <p>Upload a picture, attack it, and see how a normal image classifier breaks while one hardened by
-  adversarial training holds on. Both are ResNet-18 models trained on CIFAR-10.</p>
-  <div class="kpis">
-    <div class="kpi"><b>92.6% → 0%</b><span>Normal model accuracy under a PGD attack (ε = 8/255)</span></div>
-    <div class="kpi"><b>38.8%</b><span>Robust model accuracy under the same attack</span></div>
-    <div class="kpi"><b>~3%</b><span>The most any pixel changes at ε = 8/255, invisible to people</span></div>
-  </div>
-</div>
-""", unsafe_allow_html=True)
+def record_history(res, test, true_label, name):
+    n, b = res["models"]["normal"], res["models"]["robust"]
+    ss.history.append({
+        "#": len(ss.history) + 1, "Time": time.strftime("%H:%M:%S"), "Image": name,
+        "Mode": "Test as-is" if test else "Attack", "Attack": "-" if test else res["attack_name"],
+        "ε": "-" if test else f"{res['eps']}/255", "Defense": "-" if test else res["defense_name"],
+        "True class": true_label or "unknown",
+        "Standard": n["clean_label"] if test else f"{n['clean_label']} → {n['attacked_label']}",
+        "Standard changed": "-" if test else ("yes" if n["flipped"] else "no"),
+        "Robust": b["clean_label"] if test else f"{b['clean_label']} → {b['attacked_label']}",
+        "Robust changed": "-" if test else ("yes" if b["flipped"] else "no"),
+    })
+    ss.history = ss.history[-25:]
 
-play, results, learn = st.tabs(["🧪  Playground", "📊  Model results", "📘  Learn"])
 
-with play:
-    left, right = st.columns([1, 2.3], gap="large")
+def results_json(res, sw, test, true_label, name):
+    out = {k: v for k, v in res.items() if k != "images"}
+    out.update({"image": name, "mode": "test-as-is" if test else "attack", "true_label": true_label,
+                "strength_sweep": sw})
+    return json.dumps(out, indent=2)
+
+
+# ---------------------------------------------------------------- nav bar
+@st.dialog("How it works")
+def how_it_works():
+    st.markdown(
+        "1. **Pick an image**: a CIFAR-10 sample or your own photo of a plane, car, bird, cat, deer, dog, frog, "
+        "horse, ship or truck. It is shrunk to 32×32 pixels, the size the models were trained on.\n"
+        "2. **Choose an attack**: FGSM or PGD change every pixel by at most ε (8/255 is about 3% of the brightness "
+        "range). Random noise of the same size is a baseline.\n"
+        "3. **Run it**: each model gets its **own** adversarial image, built from its own gradients (a white-box "
+        "attack). You then see both predictions before and after, where each model looks (Grad-CAM), and how "
+        "confidence falls as ε grows.\n"
+        "4. **Test as-is** skips the attack: both models just classify the image, which is useful for an image "
+        "that was already attacked somewhere else.")
+    st.caption("All predictions and confidences on this page come from the two models running live on your image.")
+
+
+nav_l, nav_m, nav_r = st.columns([1.3, 2.2, 1], vertical_alignment="center")
+with nav_l:
+    st.markdown(f'<div class="nav">{ui.logo(T["accent"])}<span class="brand">Adversarial ML Lab'
+                f'<small>CIFAR-10</small></span></div>', unsafe_allow_html=True)
+with nav_m:
+    page = st.segmented_control("Page", ["Playground", "Model Results", "Learn"], key="page",
+                                label_visibility="collapsed") or "Playground"
+with nav_r:
+    if GITHUB_URL:
+        c1, c2 = st.columns(2)
+        c2.link_button("GitHub", GITHUB_URL, icon=":material/code:", width="stretch")
+    else:
+        c1 = st.container()
+    if c1.button("How it works", icon=":material/help:", width="stretch"):
+        how_it_works()
+st.markdown('<div class="hr"></div>', unsafe_allow_html=True)
+
+
+# ================================================================ PLAYGROUND
+def pick_sample():
+    if ss.get("w_sample"):
+        ss.source = ("sample", ss.w_sample)
+
+
+def reset_settings():
+    mode = ss.cfg["mode"]
+    ss.cfg = dict(DEFAULTS, mode=mode)
+    for w, c in (("w_attack", "attack"), ("w_eps", "eps"), ("w_def", "defense")):
+        ss[w] = DEFAULTS[c]
+
+
+def playground():
+    st.markdown('<div class="page-head"><h1>Image Attack Simulator</h1>'
+                '<p>Compare two image classifiers before and after small pixel changes.</p></div>',
+                unsafe_allow_html=True)
+    st.write("")
+    left, right = st.columns([1, 1], gap="large")
+
+    # ---------- left: image selection
     with left:
         with st.container(border=True):
-            st.markdown("#### 1 · Your picture")
-            up = st.file_uploader("Upload an image", type=["png", "jpg", "jpeg", "webp"], label_visibility="collapsed")
-            st.caption("Best with a plane, car, bird, cat, deer, dog, frog, horse, ship or truck.")
+            st.markdown('<p class="eyebrow">1 · Image</p>', unsafe_allow_html=True)
+            up = st.file_uploader("Upload an image (PNG, JPG or WebP, up to 8 MB)", type=["png", "jpg", "jpeg", "webp"],
+                                  key="uploader")
+            if up is not None:
+                raw = up.getvalue()
+                if len(raw) > 8 * 1024 * 1024:
+                    st.error("That file is larger than 8 MB. Please choose a smaller image.")
+                else:
+                    h = sha(raw)
+                    if ss.last_upload != h:  # a new upload replaces the current image
+                        try:
+                            Image.open(io.BytesIO(raw)).verify()
+                            ss.last_upload, ss.upload_bytes, ss.upload_name = h, raw, up.name
+                            ss.source = ("upload", h)
+                        except Exception:
+                            st.error("This file could not be read as an image. Try a PNG or JPG.")
+            data, name, true_label, kind = current_image()
+            if data is None:
+                st.info("Upload an image to start.")
+                return
+            img = Image.open(io.BytesIO(data)).convert("RGB")
+            pc, mc = st.columns([1.15, 1], vertical_alignment="center")
+            with pc:
+                st.image(img.resize((256, 256), Image.NEAREST) if max(img.size) <= 64 else img, width="stretch")
+            with mc:
+                lab = f"{true_label} (verified label)" if true_label else "unknown"
+                st.markdown(
+                    '<div class="meta" style="flex-direction:column;align-items:flex-start">'
+                    + ui.tag("Source", "CIFAR-10 test image" if kind == "sample" else "Your upload")
+                    + ui.tag("Original size", f"{img.size[0]}×{img.size[1]}")
+                    + ui.tag("Model input", "32×32")
+                    + ui.tag("True class", lab) + "</div>", unsafe_allow_html=True)
+                if kind == "upload" and load_samples():
+                    if st.button("Use a sample instead", icon=":material/photo_library:"):
+                        ss.source = ("sample", load_samples()[0]["file"])
+                        st.rerun()
+            samples = load_samples()
+            if samples:
+                st.markdown('<p class="eyebrow" style="margin-top:10px">Samples from the CIFAR-10 test set</p>',
+                            unsafe_allow_html=True)
+                st.markdown('<div class="thumbs">' + "".join(
+                    f'<div class="{"on" if kind == "sample" and sm["file"] == name else ""}">'
+                    f'<img src="{ui.pil_to_data_uri(Image.open(io.BytesIO(sm["bytes"])).convert("RGB").resize((96, 96), Image.NEAREST))}" '
+                    f'alt="{ui.esc(sm["label"])}"></div>'
+                    for sm in samples) + "</div>", unsafe_allow_html=True)
+                ss.w_sample = name if kind == "sample" else None
+                st.pills("Choose a sample", [sm["file"] for sm in samples], key="w_sample", on_change=pick_sample,
+                         format_func=lambda f: next(sm["label"] for sm in samples if sm["file"] == f),
+                         label_visibility="collapsed")
 
-            st.markdown("#### 2 · What to do")
-            mode = st.segmented_control("Mode", ["Attack my image", "Test as-is"], default="Attack my image",
-                                        label_visibility="collapsed") or "Attack my image"
-            test = mode == "Test as-is"
-            if test:
-                st.info("Nothing is added to your picture. Both models just classify it, so you can check an image "
-                        "that was already attacked somewhere else.")
-                attack, eps, defense = "fgsm", 0, "none"
-            else:
-                attack = ATTACK_LABELS[st.segmented_control(
-                    "Attack", list(ATTACK_LABELS), default="FGSM",
-                    help="FGSM: one big step. PGD: 10 small steps, stronger. Random: same-size noise, for comparison.")
-                    or "FGSM"]
-                eps = st.slider("Strength ε (×1/255)", 0, 16, 8,
-                                help="The most any pixel may change. 8/255 is about 3% of the brightness range.")
-                defense = DEFENSE_LABELS[st.selectbox("Defense on the input", list(DEFENSE_LABELS))]
-
-            with_sweep = not test
-            go = st.button("Analyze image" if test else "Run attack", type="primary", width="stretch",
-                           disabled=up is None)
-            st.caption("Images are shrunk to 32×32, the size the models were trained on. "
-                       "Each attack is built against the model it is tested on (white-box).")
-
+    # ---------- right: experiment configuration (values kept in ss.cfg, so they survive mode switches)
+    cfg = ss.cfg
     with right:
-        if up is None:
-            st.markdown("### How it works")
-            c1, c2, c3 = st.columns(3)
-            for col, n, h, p in [(c1, 1, "Add a picture", "Upload a photo of a plane, car, bird, cat, deer, dog, frog, horse, ship or truck."),
-                                 (c2, 2, "Attack it", "Pick FGSM or PGD and a strength. The changes are tiny, often invisible to you."),
-                                 (c3, 3, "Compare", "See which model gets fooled, where it looks, and download a PDF report.")]:
-                col.markdown(f'<div class="step"><span class="n">{n}</span><h4>{h}</h4><p>{p}</p></div>',
-                             unsafe_allow_html=True)
-            st.markdown("")
-            st.markdown("##### Accuracy of both models under attack")
-            st.altair_chart(grouped_bars(BENCH, "Test", "Model", "Accuracy"), width="stretch")
-            st.caption("Measured on 1,000 random CIFAR-10 test images. See the Model results tab for more.")
-        else:
-            data = up.getvalue()
-            if len(data) > 8 * 1024 * 1024:
-                st.error("Image is larger than 8 MB.")
-                st.stop()
-            key = (hashlib.sha1(data).hexdigest(), attack, eps, defense, with_sweep)
-            if go:
-                try:
-                    with st.spinner("Running the models…"):
-                        st.session_state["res"] = (key, *run_analysis(data, attack, eps, defense, with_sweep))
-                except Exception:
-                    st.session_state.pop("res", None)
-                    st.error("Could not read that file as an image.")
-                    st.stop()
-            saved = st.session_state.get("res")
-            if not saved or saved[0][0] != key[0]:
-                st.image(data, caption="Your picture", width=220)
-                st.info("Choose your settings, then click **" + ("Analyze image" if test else "Run attack") + "**.")
-                st.stop()
-            if saved[0] != key:
-                st.warning("You changed the settings. Click **" + ("Analyze image" if test else "Run attack")
-                           + "** to update the results.")
-            (_, s_attack, s_eps, s_defense, _), res, sw = saved
-            s_test = not saved[0][4]
-            I = res["images"]
-
-            st.markdown(f'<div class="summary">{summary_text(res, s_test)}</div>', unsafe_allow_html=True)
-            a, b = st.columns(2)
-            a.markdown(verdict_card("normal", res["models"]["normal"], s_test), unsafe_allow_html=True)
-            b.markdown(verdict_card("robust", res["models"]["robust"], s_test), unsafe_allow_html=True)
-
-            st.markdown("#### What the models see")
-            if s_test:
-                c = st.columns(4)
-                c[0].image(I["original"], caption="Your image (32×32)", width="stretch")
-                c[1].image(I["normal_cam_clean"], caption="Normal model looks here", width="stretch")
-                c[2].image(I["robust_cam_clean"], caption="Robust model looks here", width="stretch")
-                st.caption("Heatmaps (Grad-CAM): red areas pushed each model hardest toward its answer.")
+        with st.container(border=True):
+            st.markdown('<p class="eyebrow">2 · Experiment</p>', unsafe_allow_html=True)
+            ss.setdefault("w_mode", cfg["mode"])  # restore after the widget was hidden
+            cfg["mode"] = st.segmented_control("Mode", ["Attack image", "Test as-is"], key="w_mode") or cfg["mode"]
+            test = cfg["mode"] == "Test as-is"
+            if test:
+                st.markdown("Both models classify the image **exactly as it is**. Nothing is added. Use this to check "
+                            "an image that may already have been attacked somewhere else.")
+                st.caption("Your attack settings are kept and come back when you switch to Attack image.")
             else:
-                cols = st.columns(4)
-                for col, (k, cap) in zip(cols, [("original", "Original"), ("normal_noise", "Noise added (×10)"),
-                                                ("normal_adv", "Attacked · normal"), ("robust_adv", "Attacked · robust")]):
-                    col.image(I[k], caption=cap, width="stretch")
-                st.caption("The noise is amplified ×10 so you can see it. In the real attacked image it is almost invisible.")
+                ss.setdefault("w_attack", cfg["attack"])  # restore after the widget was hidden
+                cfg["attack"] = st.segmented_control("Attack", list(ATTACKS), key="w_attack") or cfg["attack"]
+                st.caption(ATTACK_HELP[cfg["attack"]])
+                ss.setdefault("w_eps", cfg["eps"])  # restore after the widget was hidden
+                cfg["eps"] = st.slider("Attack strength ε", 0, 16, key="w_eps", format="%d/255",
+                                       help="The most any single pixel may change, out of 255.")
+                st.caption(f"ε = **{cfg['eps']}/255**, so each pixel moves by at most {cfg['eps'] / 255 * 100:.1f}% "
+                           f"of its brightness range." + (" At 0 nothing is changed." if cfg["eps"] == 0 else ""))
+                ss.setdefault("w_def", cfg["defense"])  # restore after the widget was hidden
+                cfg["defense"] = st.selectbox("Input defense", list(DEFENSES), key="w_def")
+                st.caption(DEFENSE_HELP[cfg["defense"]])
 
-            st.markdown("#### " + ("Top 5 predictions" if s_test else "Top 5 predictions after the attack"))
-            st.altair_chart(top5_chart(res, s_test), width="stretch")
+            attack = "fgsm" if test else ATTACKS[cfg["attack"]]
+            eps = 0 if test else cfg["eps"]
+            defense = "none" if test else DEFENSES[cfg["defense"]]
+            key = (sha(data), attack, eps, defense, test)
+            have = ss.result is not None and ss.result["key"] == key
 
-            if not s_test:
-                g1, g2 = st.columns(2, gap="large")
-                with g1:
-                    st.markdown("#### Confidence before vs after")
-                    rows = []
-                    for k in ("normal", "robust"):
-                        m = res["models"][k]
-                        rows += [{"Model": NAMES[k], "Stage": "Before attack", "Confidence": m["clean_conf"] * 100},
-                                 {"Model": NAMES[k], "Stage": "After attack",
-                                  "Confidence": (m["clean_conf"] - m["conf_drop"]) * 100}]
-                    st.altair_chart(grouped_bars(pd.DataFrame(rows), "Stage", "Model", "Confidence", height=280),
-                                    width="stretch")
-                    st.caption("How sure each model is about its first answer.")
-                with g2:
-                    st.markdown("#### Where the models look")
-                    t1, t2 = st.tabs(["Normal model", "Robust model"])
-                    for tab, k in ((t1, "normal"), (t2, "robust")):
-                        with tab:
-                            c = st.columns(2)
-                            c[0].image(I[f"{k}_cam_clean"], caption="Before attack", width="stretch")
-                            c[1].image(I[f"{k}_cam_adv"], caption="After attack", width="stretch")
-                    st.caption("Grad-CAM heatmaps. Red areas pushed the model hardest toward its answer.")
+            b1, b2 = st.columns([2.2, 1])
+            run = b1.button("Analyze image" if test else "Run attack", type="primary", width="stretch",
+                            icon=":material/play_arrow:", disabled=have,
+                            help="These results are already shown below." if have else None)
+            b2.button("Reset", width="stretch", icon=":material/restart_alt:", on_click=reset_settings,
+                      help="Reset the settings to FGSM, ε = 8/255, no defense")
+            st.caption("Each model is attacked with its own adversarial image (white-box). "
+                       "Runs take a few seconds on the free server.")
 
-                st.markdown("#### Confidence vs attack strength")
-                st.altair_chart(strength_chart(sw, s_eps), width="stretch")
-                st.caption("How sure each model stays about its first answer as the attack gets stronger. "
-                           "Crosses mark where the answer flipped. The dashed line is your setting."
-                           + (" PGD uses 5 steps in this chart to keep it fast." if s_attack == "pgd" else ""))
+    if run and not have:
+        try:
+            with st.status("Running the experiment…", expanded=False) as status:
+                t0 = time.time()
+                status.update(label="Loading the models…")
+                load_models()
+                status.update(label=("Classifying the image with both models…" if test
+                                     else f"Building a {cfg['attack']} attack for each model…"))
+                res = run_attack(data, attack, eps, defense)
+                sw = None
+                if not test:
+                    status.update(label="Measuring confidence at every attack strength…")
+                    sw = run_sweep(data, attack, defense)
+                status.update(label=f"Done in {time.time() - t0:.1f} s", state="complete")
+            ss.result = {"key": key, "res": res, "sw": sw, "test": test, "true": true_label, "name": name,
+                         "attack": attack, "eps": eps, "defense": defense, "data": data}
+            record_history(res, test, true_label, name)
+            st.rerun()  # redraw so the Run button shows as up to date
+        except Exception as e:  # show a readable message instead of a traceback
+            st.error(f"Something went wrong while running the models: {e}")
+            return
 
-                with st.expander("See the numbers"):
-                    st.dataframe(pd.DataFrame({
-                        "ε": sw["eps"],
-                        "Normal: confidence %": [round(c * 100, 1) for c in sw["normal"]["conf"]],
-                        "Normal: flipped": sw["normal"]["flipped"],
-                        "Robust: confidence %": [round(c * 100, 1) for c in sw["robust"]["conf"]],
-                        "Robust: flipped": sw["robust"]["flipped"]}), hide_index=True, width="stretch")
+    r = ss.result
+    if r is None:
+        st.info("Pick an image and press **Run attack** to see the results here.")
+        return
+    if r["key"] != key:
+        st.warning("These results are from your previous settings or image. Press "
+                   f"**{'Analyze image' if test else 'Run attack'}** to update them.", icon=":material/history:")
+    show_results(r)
+    show_history()
 
-            st.markdown("#### Report")
-            name = re.sub(r"[^\w.\- ]", "", up.name or "image")[:60] or "image"
-            if st.button("Create PDF report"):
-                with st.spinner("Building the report…"):
-                    st.session_state["pdf"] = (saved[0], make_pdf(data, s_attack, s_eps, s_defense, name))
-            pdf = st.session_state.get("pdf")
-            if pdf and pdf[0] == saved[0]:
-                st.download_button("Download PDF report", pdf[1], file_name="adversarial-report.pdf",
-                                   mime="application/pdf", type="primary")
 
-with results:
-    st.markdown("### How the two models compare")
-    st.caption("Measured on 1,000 random CIFAR-10 test images. Accuracy = share of images the model gets right.")
-    r1, r2 = st.columns(2, gap="large")
-    with r1:
-        st.markdown("##### Accuracy on clean and attacked images")
-        st.altair_chart(grouped_bars(BENCH, "Test", "Model", "Accuracy"), width="stretch")
-        st.caption("The normal model is the most accurate on clean pictures but collapses under attack. "
-                   "The robust model gives up a little clean accuracy and keeps far more under attack.")
-    with r2:
-        st.markdown("##### Does JPEG compression help? (PGD, ε = 8)")
-        st.altair_chart(grouped_bars(JPEG_BENCH, "Defense", "Model", "Accuracy"), width="stretch")
-        st.caption("Compressing the attacked picture as JPEG washes out part of the noise. It helps both models, "
-                   "and the robust model with JPEG does best.")
-    with st.expander("See the numbers"):
-        t = BENCH.pivot(index="Test", columns="Model", values="Accuracy").loc[["Clean images", "FGSM ε=8", "PGD ε=8"]]
-        st.dataframe(t.style.format("{:.1f}%"), width="stretch")
-    st.markdown("##### The trade-off in one line")
-    st.markdown("Robustness costs about **8 points** of clean accuracy (92.6% → 84.6%) but buys **+38.8 points** "
-                "under a PGD attack (0% → 38.8%).")
+def show_results(r):
+    res, sw, test, true_label = r["res"], r["sw"], r["test"], r["true"]
+    I = res["images"]
+    st.markdown('<div class="hr" style="margin-top:1.2rem"></div>', unsafe_allow_html=True)
+    head_l, head_r = st.columns([2, 1.4], vertical_alignment="center")
+    head_l.markdown('<span class="badge-live">Your experiment</span>', unsafe_allow_html=True)
+    head_l.markdown("### Results")
+    meta = [ui.tag("Image", r["name"]), ui.tag("Mode", "Test as-is" if test else "Attack")]
+    if not test:
+        meta += [ui.tag("Attack", res["attack_name"]), ui.tag("ε", f"{res['eps']}/255"),
+                 ui.tag("Defense", res["defense_name"])]
+    meta.append(ui.tag("True class", true_label or "unknown"))
+    head_r.markdown('<div class="meta" style="justify-content:flex-end">' + "".join(meta) + "</div>",
+                    unsafe_allow_html=True)
 
-with learn:
-    st.markdown("""
-### Adversarial attacks, explained simply
-Why tiny changes that people can't see can completely fool an image classifier, and how we can defend against it.
+    st.markdown(f'<div class="summary">{summary_text(res, test, true_label)}</div>', unsafe_allow_html=True)
+    st.write("")
+    a, b = st.columns(2)
+    a.markdown(ui.model_card(NAMES["normal"], T["standard"], res["models"]["normal"], test, true_label), unsafe_allow_html=True)
+    b.markdown(ui.model_card(NAMES["robust"], T["robust"], res["models"]["robust"], test, true_label), unsafe_allow_html=True)
+    if not true_label:
+        st.caption("The true class of an uploaded image is unknown, so the app says whether a prediction changed, "
+                   "not whether it is right.")
 
-#### What is an adversarial attack?
-An image classifier looks at a picture and says what is in it, for example "cat, 92% sure". An **adversarial attack** changes the picture by a tiny amount, so small that a person sees the same cat, but the model now says "dog" or "truck" with high confidence.
+    st.markdown("#### Comparison")
+    df = comparison_table(res, test, true_label)
+    conf_cfg = st.column_config.ProgressColumn(format="%.1f%%", min_value=0, max_value=100)
+    st.dataframe(df, hide_index=True, width="stretch",
+                 column_config={"Original confidence": conf_cfg, "New confidence": conf_cfg})
 
-Think of it like an optical illusion designed for one specific AI. It doesn't fool people, but it reliably fools that model.
+    # ---------- images
+    st.markdown("#### Images")
+    if test:
+        cols = st.columns(4)
+        cols[0].image(I["original"], caption="Input image (32×32)", width="stretch")
+        cols[1].image(I["normal_cam_clean"], caption="Standard model looks here", width="stretch")
+        cols[2].image(I["robust_cam_clean"], caption="Robust model looks here", width="stretch")
+        st.caption("Grad-CAM heatmaps: red areas pushed each model hardest toward its answer.")
+    else:
+        which = st.segmented_control("Show images for", list(NAMES.values()), default=NAMES["normal"],
+                                     key="img_model") or NAMES["normal"]
+        k = "normal" if which == NAMES["normal"] else "robust"
+        has_def = res["defense"] != "none"
+        cols = st.columns(4 if has_def else 3)
+        cols[0].image(I["original"], caption="Original", width="stretch")
+        cols[1].image(I[f"{k}_raw"], caption="Adversarial image", width="stretch")
+        cols[2].image(I[f"{k}_noise"], caption="Perturbation, amplified ×10", width="stretch")
+        if has_def:
+            cols[3].image(I[f"{k}_adv"], caption=f"After {res['defense_name'].lower()}", width="stretch")
+        st.caption(f"Each model gets its own adversarial image, built from its own gradients. You are viewing the one "
+                   f"made for the {which.lower()}. Largest pixel change: {res['models'][k]['linf']:.0f}/255. "
+                   "Hover an image and use the expand icon for full screen.")
+        s1, s2 = st.columns([1, 1.4], gap="large")
+        with s1:
+            ui.compare_slider(I["original"], I[f"{k}_adv"], CT, "Original", "Model input")
+        with s2:
+            st.markdown("**Where the model looks (Grad-CAM)**")
+            c = st.columns(2)
+            c[0].image(I[f"{k}_cam_clean"], caption="Before the attack", width="stretch")
+            c[1].image(I[f"{k}_cam_adv"], caption="After the attack", width="stretch")
+            st.caption("Red areas pushed the model hardest toward its answer. After a successful attack the focus "
+                       "often moves to meaningless areas.")
 
-#### Why does it work?
-A neural network decides based on thousands of small patterns in the pixels. If you know which direction to nudge each pixel to make the wrong answer more likely, you can add up thousands of tiny nudges into one big effect. The model's **gradient** tells us exactly that direction, so an attacker who has the model can compute the "worst possible" noise.
+    # ---------- charts
+    st.markdown("#### " + ("Top 5 predictions" if test else "Top 5 predictions after the attack"))
+    c = st.columns(2, gap="large")
+    for col, chart in zip(c, charts.top5(res, CT, test, NAMES)):
+        col.altair_chart(chart, width="stretch")
+    if not test:
+        g1, g2 = st.columns([1, 1.5], gap="large")
+        with g1:
+            st.markdown("#### Confidence before vs after")
+            st.altair_chart(charts.before_after(res, CT, NAMES), width="stretch")
+            st.caption("Confidence in each model's first answer, before and after its attack.")
+        with g2:
+            st.markdown("#### Confidence vs attack strength")
+            st.altair_chart(charts.strength_curve(sw, CT, res["eps"], NAMES), width="stretch")
+            st.caption("For this image: how sure each model stays about its first answer as ε grows. Crosses mark "
+                       "where the prediction changed and circles where it stayed the same."
+                       + (" This curve uses 5 PGD steps to stay fast." if res["attack"] == "pgd" else ""))
+        with st.expander("Strength curve data"):
+            st.dataframe(pd.DataFrame({
+                "ε (×1/255)": sw["eps"],
+                "Standard: confidence %": [round(v * 100, 1) for v in sw["normal"]["conf"]],
+                "Standard: changed": sw["normal"]["flipped"],
+                "Robust: confidence %": [round(v * 100, 1) for v in sw["robust"]["conf"]],
+                "Robust: changed": sw["robust"]["flipped"]}), hide_index=True, width="stretch")
 
-That is also why **random** noise of the same size does almost nothing. Try the "Random noise" option in the playground: the noise is just as strong, but it doesn't point in a harmful direction.
+    # ---------- export
+    st.markdown("#### Export")
+    e1, e2, e3 = st.columns(3)
+    fname = re.sub(r"[^\w.\- ]", "", r["name"] or "image")[:60] or "image"
+    with e1:
+        if ss.get("pdf_key") == r["key"]:
+            st.download_button("Download PDF report", ss.pdf_bytes, file_name="adversarial-report.pdf",
+                               mime="application/pdf", type="primary", icon=":material/download:", width="stretch")
+        elif st.button("Create PDF report", icon=":material/picture_as_pdf:", width="stretch"):
+            with st.spinner("Building the report…"):
+                ss.pdf_bytes = make_pdf(r["data"], r["attack"], r["eps"], r["defense"], fname)
+                ss.pdf_key = r["key"]
+            st.rerun()
+    e2.download_button("Download results (JSON)", results_json(res, sw, test, true_label, r["name"]),
+                       file_name="experiment.json", mime="application/json", icon=":material/data_object:", width="stretch")
+    e3.download_button("Download table (CSV)", comparison_table(res, test, true_label).to_csv(index=False),
+                       file_name="experiment.csv", mime="text/csv", icon=":material/table:", width="stretch")
 
-#### FGSM: one big step
-The **Fast Gradient Sign Method** asks the model: "for each pixel, which way should it move to make you more wrong?" Then it moves every pixel by exactly ε in that direction, all at once.
-""")
-    st.latex(r"x_{adv} = x + \varepsilon \cdot \operatorname{sign}(\nabla_x \text{loss})")
-    st.markdown("""
-*x* is the image, ε is the attack strength, and ∇ₓ loss is the gradient: how the error changes when each pixel changes.
 
-#### PGD: many small steps
-**Projected Gradient Descent** is FGSM repeated. It takes 10 small steps, checks the gradient again after each one, and keeps the total change within ε. Because it can correct its course, PGD is stronger than FGSM and is the standard way to test whether a model is truly robust.
+def show_history():
+    if not ss.history:
+        return
+    with st.expander(f"Experiment history ({len(ss.history)} this session)", icon=":material/history:"):
+        h = pd.DataFrame(ss.history)
+        st.dataframe(h, hide_index=True, width="stretch")
+        if len(ss.history) >= 2:
+            pick = st.multiselect("Compare two experiments", h["#"].tolist(), max_selections=2,
+                                  default=h["#"].tolist()[-2:], format_func=lambda i: f"Experiment {i}")
+            if len(pick) == 2:
+                comp = h[h["#"].isin(pick)].set_index("#").T.astype(str)
+                comp.columns = [f"Experiment {c}" for c in comp.columns]
+                st.dataframe(comp, width="stretch")
+        c1, c2 = st.columns([1, 3])
+        c1.download_button("Download history (CSV)", h.to_csv(index=False), file_name="history.csv", mime="text/csv")
+        if c2.button("Clear history"):
+            ss.history = []
+            st.rerun()
 
-#### How do we defend?
-- **Adversarial training:** show the model attacked images during training, labelled with the right answer, so it learns to ignore the noise. This is what our robust model uses.
-- **Input cleaning:** JPEG compression or a light blur can wash out some noise before the model sees it. Cheap, but a smart attacker can work around it.
-- **The trade-off:** robust models are usually a bit less accurate on normal, clean images. Safety costs some accuracy.
 
-#### What this project does
-- **Normal model:** a ResNet-18 trained on CIFAR-10 (60,000 small 32×32 pictures in 10 classes) for 15 epochs.
-- **Attack:** FGSM and PGD with strength up to ε = 8/255, which drop the normal model's accuracy sharply.
-- **Defense:** a second ResNet-18 trained on clean plus FGSM-attacked images (adversarial training).
-- **Compare:** both models on clean, FGSM and PGD images. The playground lets you repeat this on your own pictures.
+# ================================================================ MODEL RESULTS
+def model_results():
+    st.markdown('<div class="page-head"><h1>Model Results</h1>'
+                '<p>How the two ResNet-18 models hold up on clean and attacked CIFAR-10 test images.</p></div>',
+                unsafe_allow_html=True)
+    st.write("")
+    st.markdown('<span class="badge-fixed">Fixed benchmark</span> &nbsp;<span class="note">Measured once on 1,000 '
+                'random CIFAR-10 test images (seed 0), white-box attacks at ε = 8/255, PGD with 10 steps. These '
+                'numbers do not change with the playground settings.</span>', unsafe_allow_html=True)
+    st.write("")
+    st.markdown(
+        '<div class="kpis">'
+        '<div class="kpi"><div class="v">92.6% <small>→ 0.0%</small></div><div class="l">Standard model, clean → PGD</div></div>'
+        '<div class="kpi"><div class="v">84.6% <small>→ 38.8%</small></div><div class="l">Robust model, clean → PGD</div></div>'
+        '<div class="kpi"><div class="v">+38.8 <small>pts</small></div><div class="l">Robust advantage under PGD</div></div>'
+        '<div class="kpi"><div class="v">8/255 <small>≈ 3.1%</small></div><div class="l">Largest change per pixel</div></div>'
+        '</div>', unsafe_allow_html=True)
+    st.write("")
+    c1, c2 = st.columns(2, gap="large")
+    with c1:
+        with st.container(border=True):
+            st.markdown("**Accuracy on clean and attacked images**")
+            st.altair_chart(charts.grouped_bars(BENCH, CT, "Test"), width="stretch")
+            st.caption("The standard model is the most accurate on clean images but almost every FGSM or PGD image "
+                       "fools it. The robust model gives up 8 points of clean accuracy and keeps far more under attack.")
+    with c2:
+        with st.container(border=True):
+            st.markdown("**Robustness profile**")
+            st.altair_chart(charts.profile_lines(BENCH, CT), width="stretch")
+            st.caption("The same numbers as a line per model: the flatter the line, the more robust the model. "
+                       "PGD is the stronger attack, so it is the lowest point for both.")
+    c3, c4 = st.columns(2, gap="large")
+    with c3:
+        with st.container(border=True):
+            st.markdown("**Does JPEG compression help against PGD?**")
+            st.altair_chart(charts.grouped_bars(JPEG_BENCH, CT, "Test"), width="stretch")
+            st.caption("Saving the attacked image as JPEG (quality 60) washes out part of the noise. It lifts the "
+                       "standard model from 0% to 38.6%, and the robust model with JPEG does best at 46.4%.")
+    with c4:
+        with st.container(border=True):
+            st.markdown("**The numbers**")
+            t = pd.concat([BENCH, JPEG_BENCH[JPEG_BENCH["Test"].str.contains("JPEG")]])
+            pv = t.pivot(index="Test", columns="Model", values="Accuracy").reindex(
+                ["Clean", "FGSM ε=8", "PGD ε=8", "PGD ε=8 + JPEG"])[["Standard model", "Robust model"]]
+            pv["Robust − Standard"] = pv["Robust model"] - pv["Standard model"]
+            st.dataframe(pv.style.format("{:+.1f}", subset=["Robust − Standard"]).format("{:.1f}", subset=["Standard model", "Robust model"]), width="stretch")
+            st.download_button("Download benchmark (CSV)", t.to_csv(index=False), file_name="benchmark.csv",
+                               mime="text/csv", icon=":material/download:")
+            st.caption("Accuracy in %. Standard model: normal training, 15 epochs. Robust model: adversarial training "
+                       "on clean + FGSM images (ε = 8/255).")
 
-#### Glossary
-- **ε (epsilon):** the most any single pixel may change. 8/255 means about 3% of the full brightness range.
-- **White-box attack:** the attacker knows the model and its gradients. All attacks here are white-box.
-- **Confidence:** the probability the model gives its answer, from 0% to 100%.
-- **Robustness:** how well a model keeps the right answer under attack.
-- **Grad-CAM:** a heatmap of which image regions most influenced the prediction.
-""")
+
+# ================================================================ LEARN
+def learn():
+    st.markdown('<div class="page-head"><h1>Learn</h1>'
+                '<p>Adversarial machine learning in plain English, with the maths for those who want it.</p></div>',
+                unsafe_allow_html=True)
+    st.write("")
+    st.markdown("#### What is an adversarial attack?")
+    st.markdown("An image classifier looks at a picture and names what is in it. An **adversarial attack** changes the "
+                "picture by an amount too small for people to notice, chosen so that the model gives a wrong answer. "
+                "It is like an optical illusion made for one specific model.")
+    st.markdown(ui.pipeline_diagram(T), unsafe_allow_html=True)
+
+    st.markdown("#### Random noise vs adversarial noise")
+    samples = load_samples()
+    if samples:
+        c1, c2 = st.columns([1, 2.2], gap="large")
+        with c1:
+            pick = st.selectbox("Sample image", [s["label"] for s in samples], key="learn_sample")
+            s = next(x for x in samples if x["label"] == pick)
+            st.image(Image.open(io.BytesIO(s["bytes"])).convert("RGB").resize((160, 160), Image.NEAREST))
+            go = st.button("Compare noise types", icon=":material/compare:")
+        with c2:
+            if go or ss.get("learn_done") == pick:
+                with st.spinner("Running the standard model…"):
+                    df, first = noise_vs_fgsm(s["bytes"])
+                ss.learn_done = pick
+                st.altair_chart(charts.noise_compare(df, CT), width="stretch")
+                st.caption(f"The standard model's confidence in its first answer ({first}) as ε grows. Random noise of "
+                           "the same size barely matters; FGSM noise, aimed using the gradient, breaks it quickly. "
+                           "Computed live.")
+            else:
+                st.info("Press **Compare noise types** to run both kinds of noise on the selected sample.")
+    else:
+        st.markdown("Random noise of the same size barely changes a prediction. Adversarial noise is aimed using the "
+                    "model's gradient, so it breaks the model quickly. Try both in the Playground.")
+
+    st.markdown("#### FGSM: one big step")
+    st.markdown("The **Fast Gradient Sign Method** asks the model which way each pixel should move to make it more "
+                "wrong, then moves every pixel by exactly ε in that direction.")
+    st.latex(r"x_{adv} = \operatorname{clip}_{[0,1]}\big(x + \varepsilon \cdot \operatorname{sign}(\nabla_x \mathcal{L}(f(x), y))\big)")
+    with st.expander("Technical details"):
+        st.markdown("- $x$ is the image, $y$ the model's own prediction, $\\mathcal{L}$ the cross-entropy loss.\n"
+                    "- Taking only the **sign** of the gradient makes every pixel move by the full ε, which uses the "
+                    "whole budget of an $L_\\infty$ attack.\n"
+                    "- One forward and one backward pass: very fast, but not the strongest attack.")
+
+    st.markdown("#### PGD: many small steps")
+    st.markdown("**Projected Gradient Descent** repeats a small FGSM step 10 times, checking the gradient again each "
+                "time, and pulls the image back so no pixel moves more than ε. It is the standard test for robustness.")
+    st.latex(r"x^{t+1} = \Pi_{\|x' - x\|_\infty \le \varepsilon}\Big(x^{t} + \alpha \cdot \operatorname{sign}(\nabla_x \mathcal{L}(f(x^{t}), y))\Big)")
+    with st.expander("Technical details"):
+        st.markdown("- This app uses 10 steps with step size $\\alpha = 2/255$ and a random start inside the ε-ball.\n"
+                    "- $\\Pi$ is the projection: clip each pixel back to $[x - \\varepsilon, x + \\varepsilon]$ and to $[0, 1]$.")
+
+    st.markdown("#### Adversarial training")
+    st.markdown("Train the model on attacked images labelled with the right answer, so it learns to ignore the noise. "
+                "The robust model was trained on clean plus FGSM images (ε = 8/255).")
+    st.latex(r"\min_\theta \; \mathbb{E}_{(x,y)} \Big[ \max_{\|\delta\|_\infty \le \varepsilon} \mathcal{L}\big(f_\theta(x + \delta), y\big) \Big]")
+    st.caption("The inner max is the attacker; the outer min is training. The trade-off: clean accuracy fell from "
+               "92.6% to 84.6%, but PGD accuracy rose from 0% to 38.8% (see Model Results).")
+
+    st.markdown("#### Defenses at a glance")
+    d1, d2, d3 = st.columns(3)
+    d1.markdown('<div class="mcard"><h4>Adversarial training</h4><div class="note">Changes the model itself. The most '
+                'reliable defense here, at the cost of some clean accuracy.</div></div>', unsafe_allow_html=True)
+    d2.markdown('<div class="mcard"><h4>JPEG compression</h4><div class="note">Cleans the input. Cheap and helps a lot '
+                'against these attacks, but an attacker who knows about it can adapt.</div></div>', unsafe_allow_html=True)
+    d3.markdown('<div class="mcard"><h4>Light blur</h4><div class="note">Smooths the input. Removes some fine noise '
+                'but also some real detail.</div></div>', unsafe_allow_html=True)
+
+    st.markdown("#### The model: ResNet-18")
+    st.markdown(ui.resnet_diagram(T), unsafe_allow_html=True)
+    with st.expander("Technical details"):
+        st.markdown("- About 11 million parameters, 4 stages of residual blocks (each with a skip connection).\n"
+                    "- Adapted for small 32×32 images: the first layer is a 3×3 convolution with stride 1 and the "
+                    "max-pool is removed.\n- Inputs are in $[0, 1]$ with no normalisation; output is 10 class scores.")
+
+    st.markdown("#### The data: CIFAR-10")
+    st.markdown("60,000 colour images of 32×32 pixels in 10 classes: airplane, automobile, bird, cat, deer, dog, frog, "
+                "horse, ship and truck. 50,000 are used for training and 10,000 for testing.")
+    if samples:
+        cols = st.columns(len(samples))
+        for col, s in zip(cols, samples):
+            col.image(Image.open(io.BytesIO(s["bytes"])).convert("RGB").resize((96, 96), Image.NEAREST),
+                      caption=s["label"], width="stretch")
+        st.caption("Real CIFAR-10 test images, shown enlarged. At 32×32, small changes can matter a lot.")
+
+    st.markdown("#### Glossary")
+    st.markdown("- **ε (epsilon):** the most any single pixel may change. 8/255 is about 3% of the brightness range.\n"
+                "- **White-box attack:** the attacker knows the model and its gradients. All attacks here are white-box.\n"
+                "- **Confidence:** the probability the model gives its answer, from 0% to 100%.\n"
+                "- **Robustness:** how well a model keeps the right answer under attack.\n"
+                "- **Grad-CAM:** a heatmap of which parts of the image most influenced the prediction.")
+
+
+if page == "Playground":
+    playground()
+elif page == "Model Results":
+    model_results()
+else:
+    learn()

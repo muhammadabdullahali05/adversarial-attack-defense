@@ -192,7 +192,8 @@ def analyze(x, attack="fgsm", eps_255=8, defense="none", with_images=True):
         }
         result["models"][name] = info
         if with_images:
-            result["images"][f"{name}_adv"] = tensor_to_pil(xd)
+            result["images"][f"{name}_adv"] = tensor_to_pil(xd)  # what the model sees (after any defense)
+            result["images"][f"{name}_raw"] = tensor_to_pil(xa)  # adversarial image before the defense
             result["images"][f"{name}_noise"] = noise_to_pil(x, xa)
             result["images"][f"{name}_cam_clean"] = cam_overlay(x, grad_cam(m, x, k0))
             result["images"][f"{name}_cam_adv"] = cam_overlay(xd, grad_cam(m, xd, k1))

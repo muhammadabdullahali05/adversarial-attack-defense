@@ -38,6 +38,9 @@ Your trained models are just files. The server loads them directly with `torch.l
 
 ```
 streamlit_app.py the Streamlit version (this is what runs on the live website)
+ui/              design system for the Streamlit app: theme.py (colours, CSS), components.py, charts.py (Altair)
+assets/samples/  real CIFAR-10 test images used as samples, with manifest.json
+tools/           make_samples.py (rebuilds the samples) and benchmark.py (re-measures Model Results)
 app/ml.py        model, FGSM, PGD, defenses, Grad-CAM (same code as the notebook)
 app/report.py    PDF report (ReportLab)
 app/main.py      FastAPI routes: /api/analyze, /api/sweep, /api/report
@@ -48,10 +51,18 @@ Dockerfile       for any Docker host
 
 ## Run on your computer
 
-The easy way (Streamlit):
+The easy way (Streamlit). Run it from the top of the repo so the theme in `.streamlit/config.toml` is used:
 ```bash
-pip install -r requirements.txt
-streamlit run streamlit_app.py
+pip install -r website/requirements.txt
+streamlit run website/streamlit_app.py
+```
+The app follows your device's light or dark setting. You can also switch it in the app menu (⋮ at the top right) under Settings.
+
+To rebuild the sample images or re-check the benchmark numbers (downloads CIFAR-10, about 170 MB, to a temp folder):
+```bash
+cd website
+python tools/make_samples.py
+python tools/benchmark.py
 ```
 
 Or the FastAPI + HTML version:
