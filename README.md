@@ -154,6 +154,10 @@ Fork this repository and select your fork in [Streamlit Community Cloud](https:/
 | [`website/Dockerfile`](website/Dockerfile) | Container configuration |
 | [`app.py`](app.py) | Lightweight Streamlit demo |
 
+## License
+
+This project is released under the [MIT License](LICENSE).
+
 ---
 
 Built by [**Muhammad Abdullah Ali**](https://github.com/muhammadabdullahali05)
