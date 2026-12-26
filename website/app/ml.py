@@ -184,6 +184,7 @@ def analyze(x, attack="fgsm", eps_255=8, defense="none", with_images=True):
         k0, k1 = int(p.argmax()), int(pa.argmax())
         info = {
             "clean": top(p), "attacked": top(pa),
+            "clean_all": top(p, len(CLASSES)), "attacked_all": top(pa, len(CLASSES)),  # all 10 classes, for charts
             "clean_label": CLASSES[k0], "clean_conf": round(float(p[k0]), 4),
             "attacked_label": CLASSES[k1], "attacked_conf": round(float(pa[k1]), 4),
             "conf_drop": round(float(p[k0] - pa[k0]), 4),

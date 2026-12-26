@@ -48,6 +48,10 @@ DEFENSE_HELP = {
 DEFAULTS = {"mode": "Attack image", "attack": "FGSM", "eps": 8, "defense": "None"}
 SWEEP_EPS = [0, 2, 4, 6, 8, 10, 12, 14, 16]
 SAMPLES_DIR = os.path.join(HERE, "assets", "samples")
+METRICS_PATH = os.path.join(HERE, "assets", "metrics.json")  # written by tools/metrics.py
+CLASS_LIST = ", ".join(ml.CLASSES)
+LOW_CONF = 0.5  # below this, warn that the picture may not be one of the 10 classes
+METRIC_TESTS = {"clean": "Clean", "fgsm": "FGSM ε=8", "pgd": "PGD ε=8", "pgd+jpeg": "PGD ε=8 + JPEG"}
 
 # Fixed benchmark: accuracy on 1,000 random CIFAR-10 test images (seed 0), white-box attacks, ε in 1/255.
 BENCH = pd.DataFrame([
@@ -100,6 +104,14 @@ def load_samples():
             with open(fp, "rb") as f:
                 out.append({**it, "bytes": f.read()})
     return out
+
+
+@st.cache_data(show_spinner=False)
+def load_metrics():
+    if not os.path.exists(METRICS_PATH):
+        return None
+    with open(METRICS_PATH, encoding="utf-8") as f:
+        return json.load(f)
 
 
 @st.cache_data(show_spinner=False, max_entries=32)
@@ -234,8 +246,11 @@ def record_history(res, test, true_label, name):
         "True class": true_label or "unknown",
         "Standard": n["clean_label"] if test else f"{n['clean_label']} → {n['attacked_label']}",
         "Standard changed": "-" if test else ("yes" if n["flipped"] else "no"),
+        "Standard final conf. %": round((n["clean_conf"] if test else n["attacked_conf"]) * 100, 1),
         "Robust": b["clean_label"] if test else f"{b['clean_label']} → {b['attacked_label']}",
         "Robust changed": "-" if test else ("yes" if b["flipped"] else "no"),
+        "Robust final conf. %": round((b["clean_conf"] if test else b["attacked_conf"]) * 100, 1),
+        "_drop": None if test else {"normal": n["conf_drop"], "robust": b["conf_drop"]},
     })
     ss.history = ss.history[-25:]
 
@@ -307,6 +322,8 @@ def playground():
             st.markdown('<p class="eyebrow">1 · Image</p>', unsafe_allow_html=True)
             up = st.file_uploader("Upload an image (PNG, JPG or WebP, up to 8 MB)", type=["png", "jpg", "jpeg", "webp"],
                                   key="uploader")
+            st.caption(f"The models only know the 10 CIFAR-10 classes: {CLASS_LIST}. A picture of anything "
+                       "else, such as a sheep or a person, is still given the closest of these 10 labels.")
             if up is not None:
                 raw = up.getvalue()
                 if len(raw) > 8 * 1024 * 1024:
@@ -449,7 +466,13 @@ def show_results(r):
     b.markdown(ui.model_card(NAMES["robust"], T["robust"], res["models"]["robust"], test, true_label), unsafe_allow_html=True)
     if not true_label:
         st.caption("The true class of an uploaded image is unknown, so the app says whether a prediction changed, "
-                   "not whether it is right.")
+                   "not whether it is right. The models can only answer with one of the 10 CIFAR-10 classes.")
+        low = [NAMES[k].lower() for k, m in res["models"].items() if m["clean_conf"] < LOW_CONF]
+        if low:
+            st.info(f"The {' and the '.join(low)} {'is' if len(low) == 1 else 'are'} less than "
+                    f"{LOW_CONF:.0%} sure about this picture. That often means it shows something outside the 10 "
+                    f"classes the models know ({CLASS_LIST}), so the label is only the closest guess.",
+                    icon=":material/info:")
 
     st.markdown("#### Comparison")
     df = comparison_table(res, test, true_label)
@@ -491,10 +514,11 @@ def show_results(r):
                        "often moves to meaningless areas.")
 
     # ---------- charts
-    st.markdown("#### " + ("Top 5 predictions" if test else "Top 5 predictions after the attack"))
+    st.markdown("#### " + ("Probability of each class" if test else "Probability of each class after the attack"))
     c = st.columns(2, gap="large")
-    for col, chart in zip(c, charts.top5(res, CT, test, NAMES)):
+    for col, chart in zip(c, charts.class_probs(res, CT, test, NAMES)):
         col.altair_chart(chart, width="stretch")
+    st.caption("All 10 classes the models can choose from. A class that is not in this list cannot be predicted.")
     if not test:
         g1, g2 = st.columns([1, 1.5], gap="large")
         with g1:
@@ -534,11 +558,42 @@ def show_results(r):
                        file_name="experiment.csv", mime="text/csv", icon=":material/table:", width="stretch")
 
 
+def session_summary(hist):
+    """Real counts from this session's attack runs: how often each model's prediction changed."""
+    runs = [e for e in hist if e["Mode"] == "Attack" and e.get("_drop") is not None]
+    if not runs:
+        return
+    n = len(runs)
+    rows = []
+    for key, col in (("normal", "Standard changed"), ("robust", "Robust changed")):
+        rows += [{"Model": NAMES[key], "Measure": "Prediction changed",
+                  "Percent": sum(e[col] == "yes" for e in runs) / n * 100},
+                 {"Model": NAMES[key], "Measure": "Average confidence drop",
+                  "Percent": max(sum(e["_drop"][key] for e in runs) / n * 100, 0)}]
+    df = pd.DataFrame(rows)
+    c1, c2 = st.columns([1, 1.4], gap="large", vertical_alignment="center")
+    with c1:
+        sc = df[df.Measure == "Prediction changed"].set_index("Model")["Percent"]
+        st.markdown(
+            '<div class="kpis" style="grid-template-columns:1fr 1fr">'
+            f'<div class="kpi"><div class="v">{sc[NAMES["normal"]]:.0f}%</div><div class="l">Standard model fooled</div></div>'
+            f'<div class="kpi"><div class="v">{sc[NAMES["robust"]]:.0f}%</div><div class="l">Robust model fooled</div></div>'
+            '</div>', unsafe_allow_html=True)
+        st.caption(f"Across your {n} attack run{'s' if n != 1 else ''} in this session. \"Fooled\" means the "
+                   "prediction changed after the attack.")
+    with c2:
+        st.altair_chart(charts.session_bars(df, CT), width="stretch")
+
+
 def show_history():
     if not ss.history:
         return
-    with st.expander(f"Experiment history ({len(ss.history)} this session)", icon=":material/history:"):
-        h = pd.DataFrame(ss.history)
+    st.markdown('<div class="hr" style="margin-top:1.2rem"></div>', unsafe_allow_html=True)
+    st.markdown("### Experiment history")
+    session_summary(ss.history)
+    with st.expander(f"All experiments ({len(ss.history)} this session)", icon=":material/history:",
+                     expanded=len(ss.history) <= 5):
+        h = pd.DataFrame(ss.history).drop(columns=["_drop"], errors="ignore")
         st.dataframe(h, hide_index=True, width="stretch")
         if len(ss.history) >= 2:
             pick = st.multiselect("Compare two experiments", h["#"].tolist(), max_selections=2,
@@ -604,6 +659,76 @@ def model_results():
                                mime="text/csv", icon=":material/download:")
             st.caption("Accuracy in %. Standard model: normal training, 15 epochs. Robust model: adversarial training "
                        "on clean + FGSM images (ε = 8/255).")
+    classification_metrics()
+
+
+def classification_metrics():
+    """Accuracy, precision, recall and F1 measured by tools/metrics.py on the same 1,000 test images."""
+    M = load_metrics()
+    st.write("")
+    st.markdown("### Accuracy, Precision, Recall and F1-score")
+    if not M:
+        st.info("Run `python tools/metrics.py` in the website folder to measure these metrics.")
+        return
+    st.markdown(f'<span class="badge-fixed">Measured</span> &nbsp;<span class="note">{M["n_images"]:,} CIFAR-10 test '
+                f'images (seed {M["seed"]}), the true labels, ε = {M["eps_255"]}/255. Precision, recall and F1 are '
+                'averaged over the 10 classes (macro average).</span>', unsafe_allow_html=True)
+    st.write("")
+    names = {k: v for k, v in METRIC_TESTS.items() if k in M["models"]["normal"]}
+    cond = st.segmented_control("Test images", list(names), default="clean", key="metric_cond",
+                                format_func=lambda k: names[k]) or "clean"
+    S = {k: M["models"][k][cond] for k in ("normal", "robust")}
+    keys = [("accuracy", "Accuracy"), ("precision", "Precision"), ("recall", "Recall"), ("f1", "F1-score")]
+
+    tiles = "".join(
+        f'<div class="kpi"><div class="v">{S["normal"][k]:.1f}% <small>vs {S["robust"][k]:.1f}%</small></div>'
+        f'<div class="l">{label}: Standard vs Robust</div></div>' for k, label in keys)
+    st.markdown(f'<div class="kpis">{tiles}</div>', unsafe_allow_html=True)
+    st.write("")
+
+    c1, c2 = st.columns(2, gap="large")
+    with c1:
+        with st.container(border=True):
+            st.markdown(f"**All four metrics: {names[cond]}**")
+            df = pd.DataFrame([{"Model": NAMES[m], "Metric": label, "Score": S[m][k]}
+                               for m in ("normal", "robust") for k, label in keys])
+            st.altair_chart(charts.metric_bars(df, CT), width="stretch")
+            st.caption("Accuracy is the share of images labelled correctly. Precision: when a model names a class, "
+                       "how often it is right. Recall: how many images of each class it finds. F1 combines the two.")
+    with c2:
+        with st.container(border=True):
+            st.markdown(f"**F1-score per class: {names[cond]}**")
+            pc = pd.DataFrame([{"Model": NAMES[m], "Class": c, "F1-score": v["f1"]}
+                               for m in ("normal", "robust") for c, v in S[m]["per_class"].items()])
+            st.altair_chart(charts.per_class_bars(pc, CT), width="stretch")
+            st.caption("Some classes are easier than others. Hover a bar for the exact value.")
+
+    with st.container(border=True):
+        st.markdown("**All tests side by side**")
+        rows = []
+        for t_key, t_name in names.items():
+            for k, label in keys:
+                a, b = M["models"]["normal"][t_key][k], M["models"]["robust"][t_key][k]
+                rows.append({"Test": t_name, "Metric": label, "Standard model": a, "Robust model": b,
+                             "Robust − Standard": round(b - a, 1)})
+        tab = pd.DataFrame(rows)
+        st.dataframe(tab.style.format("{:.1f}", subset=["Standard model", "Robust model"])
+                     .format("{:+.1f}", subset=["Robust − Standard"]), hide_index=True, width="stretch")
+        st.download_button("Download metrics (CSV)", tab.to_csv(index=False), file_name="metrics.csv",
+                           mime="text/csv", icon=":material/download:")
+        st.caption("In %. PGD starts from random noise, so its accuracy here can differ by a few tenths of a point "
+                   "from the fixed benchmark above.")
+
+    with st.expander("Confusion matrices and per-class numbers"):
+        cc = st.columns(2, gap="large")
+        for col, m in zip(cc, ("normal", "robust")):
+            col.altair_chart(charts.confusion(S[m]["confusion"], M["classes"], CT["standard" if m == "normal" else "robust"],
+                                              CT, f"{NAMES[m]}: {names[cond]}"), width="stretch")
+        st.caption("Rows are the true class and columns the predicted class. The diagonal holds the correct answers.")
+        per = pd.DataFrame([{"Class": c, "Model": NAMES[m], "Precision": v["precision"], "Recall": v["recall"],
+                             "F1-score": v["f1"], "Images": v["support"]}
+                            for m in ("normal", "robust") for c, v in S[m]["per_class"].items()])
+        st.dataframe(per, hide_index=True, width="stretch")
 
 
 # ================================================================ LEARN

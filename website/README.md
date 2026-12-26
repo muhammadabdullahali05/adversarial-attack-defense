@@ -40,7 +40,9 @@ Your trained models are just files. The server loads them directly with `torch.l
 streamlit_app.py the Streamlit version (this is what runs on the live website)
 ui/              design system for the Streamlit app: theme.py (colours, CSS), components.py, charts.py (Altair)
 assets/samples/  real CIFAR-10 test images used as samples, with manifest.json
-tools/           make_samples.py (rebuilds the samples) and benchmark.py (re-measures Model Results)
+assets/metrics.json  measured Accuracy, Precision, Recall, F1 and confusion matrices (from tools/metrics.py)
+tools/           make_samples.py (rebuilds the samples), benchmark.py (re-measures Model Results) and
+                 metrics.py (measures Accuracy, Precision, Recall and F1 for both models)
 app/ml.py        model, FGSM, PGD, defenses, Grad-CAM (same code as the notebook)
 app/report.py    PDF report (ReportLab)
 app/main.py      FastAPI routes: /api/analyze, /api/sweep, /api/report
@@ -58,11 +60,12 @@ streamlit run website/streamlit_app.py
 ```
 The app follows your device's light or dark setting. You can also switch it in the app menu (⋮ at the top right) under Settings.
 
-To rebuild the sample images or re-check the benchmark numbers (downloads CIFAR-10, about 170 MB, to a temp folder):
+To rebuild the sample images, re-check the benchmark numbers or re-measure the metrics (downloads CIFAR-10, about 170 MB, to a temp folder):
 ```bash
 cd website
 python tools/make_samples.py
 python tools/benchmark.py
+python tools/metrics.py      # writes assets/metrics.json, shown on the Model Results page
 ```
 
 Or the FastAPI + HTML version:

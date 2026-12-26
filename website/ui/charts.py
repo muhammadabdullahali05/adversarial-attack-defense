@@ -51,11 +51,12 @@ def profile_lines(df, t, height=260):
     return _style((line + pts + end).properties(padding={"left": 5, "top": 5, "bottom": 5, "right": 100}), t, height).configure_legend(disable=True)
 
 
-def top5(res, t, test, names):
-    """Top-5 class probabilities, one small horizontal bar chart per model."""
+def class_probs(res, t, test, names):
+    """Probability of every one of the 10 classes, one horizontal bar chart per model."""
     charts = []
     for key, name in names.items():
-        preds = res["models"][key]["clean" if test else "attacked"]
+        m = res["models"][key]
+        preds = m.get("clean_all" if test else "attacked_all") or m["clean" if test else "attacked"]
         df = pd.DataFrame([{"Model": name, "Class": p["label"], "Probability": p["prob"] * 100} for p in preds])
         color = t["standard"] if key == "normal" else t["robust"]
         base = alt.Chart(df).encode(
@@ -67,8 +68,40 @@ def top5(res, t, test, names):
         bars = base.mark_bar(cornerRadiusTopRight=4, cornerRadiusBottomRight=4, color=color)
         text = base.mark_text(align="left", dx=4, fontSize=11).encode(text=alt.Text("Probability:Q", format=".1f"),
                                                                       color=alt.value(t["muted"]))
-        charts.append(_style((bars + text).properties(title=name), t, 210))
+        charts.append(_style((bars + text).properties(title=name), t, 26 * len(preds) + 40))
     return charts
+
+
+def metric_bars(df, t, height=260):
+    """Accuracy / Precision / Recall / F1 for both models under one test condition."""
+    return grouped_bars(df, t, "Metric", "Score", height=height, unit="%",
+                        x_sort=["Accuracy", "Precision", "Recall", "F1-score"])
+
+
+def per_class_bars(df, t, value="F1-score", height=280):
+    return grouped_bars(df, t, "Class", value, height=height, unit="%")
+
+
+def confusion(cm, classes, color, t, title, height=300):
+    """Confusion matrix as a heatmap: rows are the true class, columns the prediction."""
+    rows = [{"True class": classes[i], "Predicted": classes[j], "Images": int(v)}
+            for i, r in enumerate(cm) for j, v in enumerate(r)]
+    df = pd.DataFrame(rows)
+    base = alt.Chart(df).encode(
+        x=alt.X("Predicted:N", sort=classes, title="Predicted class", axis=alt.Axis(labelAngle=-40)),
+        y=alt.Y("True class:N", sort=classes, title="True class"))
+    cells = base.mark_rect(cornerRadius=2, stroke="transparent", strokeWidth=2).encode(
+        color=alt.Color("Images:Q", scale=alt.Scale(range=["rgba(148,163,184,0.08)", color]), legend=None),
+        tooltip=["True class", "Predicted", "Images"])
+    text = base.mark_text(fontSize=10).encode(
+        text=alt.condition(alt.datum.Images > 0, alt.Text("Images:Q"), alt.value("")),
+        color=alt.value(t["text"]))
+    return _style((cells + text).properties(title=title), t, height)
+
+
+def session_bars(df, t, height=220):
+    """How often each model's prediction changed in this session's attack experiments."""
+    return grouped_bars(df, t, "Measure", "Percent", height=height, unit="%")
 
 
 def before_after(res, t, names, height=250):
