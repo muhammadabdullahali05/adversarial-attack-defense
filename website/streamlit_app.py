@@ -728,7 +728,9 @@ def classification_metrics():
         per = pd.DataFrame([{"Class": c, "Model": NAMES[m], "Precision": v["precision"], "Recall": v["recall"],
                              "F1-score": v["f1"], "Images": v["support"]}
                             for m in ("normal", "robust") for c, v in S[m]["per_class"].items()])
-        st.dataframe(per, hide_index=True, width="stretch")
+        pct_col = st.column_config.NumberColumn(format="%.1f")
+        st.dataframe(per, hide_index=True, width="stretch",
+                     column_config={"Precision": pct_col, "Recall": pct_col, "F1-score": pct_col})
 
 
 # ================================================================ LEARN

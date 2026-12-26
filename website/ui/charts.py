@@ -22,18 +22,20 @@ def _style(chart, t, height=None):
             .configure_title(color=t["text"], fontSize=13, fontWeight=600, anchor="start"))
 
 
-def grouped_bars(df, t, x, value="Accuracy", height=260, unit="%", x_sort=None):
+def grouped_bars(df, t, x, value="Accuracy", height=260, unit="%", x_sort=None, label_angle=0, labels=True):
     """One bar per model inside each group, value labels on top, tooltip on hover."""
     base = alt.Chart(df).encode(
         x=alt.X(f"{x}:N", title=None, sort=x_sort or list(dict.fromkeys(df[x])),
-                axis=alt.Axis(labelAngle=0, labelLimit=220)),
+                axis=alt.Axis(labelAngle=label_angle, labelLimit=220, labelOverlap=False)),
         xOffset=alt.XOffset("Model:N", sort=MODELS),
         y=alt.Y(f"{value}:Q", title=f"{value} ({unit})", scale=alt.Scale(domain=[0, 100])),
         color=alt.Color("Model:N", scale=_scale(t)),
         tooltip=[alt.Tooltip("Model:N"), alt.Tooltip(f"{x}:N"), alt.Tooltip(f"{value}:Q", format=".1f", title=f"{value} ({unit})")])
     bars = base.mark_bar(cornerRadiusTopLeft=4, cornerRadiusTopRight=4, width={"band": 0.82})
-    labels = base.mark_text(dy=-7, fontSize=11).encode(text=alt.Text(f"{value}:Q", format=".1f"), color=alt.value(t["muted"]))
-    return _style(bars + labels, t, height)
+    if not labels:
+        return _style(bars, t, height)
+    text = base.mark_text(dy=-7, fontSize=11).encode(text=alt.Text(f"{value}:Q", format=".1f"), color=alt.value(t["muted"]))
+    return _style(bars + text, t, height)
 
 
 def profile_lines(df, t, height=260):
@@ -79,19 +81,21 @@ def metric_bars(df, t, height=260):
 
 
 def per_class_bars(df, t, value="F1-score", height=280):
-    return grouped_bars(df, t, "Class", value, height=height, unit="%")
+    """Ten class groups are too tight for value labels; the tooltip gives exact numbers."""
+    return grouped_bars(df, t, "Class", value, height=height, unit="%", label_angle=-35, labels=False)
 
 
-def confusion(cm, classes, color, t, title, height=300):
+def confusion(cm, classes, color, t, title, height=360):
     """Confusion matrix as a heatmap: rows are the true class, columns the prediction."""
     rows = [{"True class": classes[i], "Predicted": classes[j], "Images": int(v)}
             for i, r in enumerate(cm) for j, v in enumerate(r)]
     df = pd.DataFrame(rows)
     base = alt.Chart(df).encode(
-        x=alt.X("Predicted:N", sort=classes, title="Predicted class", axis=alt.Axis(labelAngle=-40)),
-        y=alt.Y("True class:N", sort=classes, title="True class"))
-    cells = base.mark_rect(cornerRadius=2, stroke="transparent", strokeWidth=2).encode(
-        color=alt.Color("Images:Q", scale=alt.Scale(range=["rgba(148,163,184,0.08)", color]), legend=None),
+        x=alt.X("Predicted:N", sort=classes, title="Predicted class", axis=alt.Axis(labelAngle=-40, labelOverlap=False)),
+        y=alt.Y("True class:N", sort=classes, title="True class", axis=alt.Axis(labelOverlap=False)))
+    cells = base.mark_rect(cornerRadius=2, color=color).encode(
+        opacity=alt.Opacity("Images:Q", scale=alt.Scale(domain=[0, max(max(r) for r in cm)], range=[0.04, 0.95]),
+                            legend=None),
         tooltip=["True class", "Predicted", "Images"])
     text = base.mark_text(fontSize=10).encode(
         text=alt.condition(alt.datum.Images > 0, alt.Text("Images:Q"), alt.value("")),
