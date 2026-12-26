@@ -88,7 +88,7 @@ An image outside these categories still receives one of the ten labels. Resizing
 Install Git and Python. The repository includes both model checkpoints, so you can run inference without retraining.
 
 ```bash
-git clone https://github.com/muhammadabdullahali05/adversarial-attack-defense.git
+git clone https://github.com/abyssllll1/adversarial-attack-defense.git
 cd adversarial-attack-defense
 python -m venv .venv
 ```
@@ -160,4 +160,4 @@ This project is released under the [MIT License](LICENSE).
 
 ---
 
-Built by [**Muhammad Abdullah Ali**](https://github.com/muhammadabdullahali05)
+Built by [**Muhammad Abdullah Ali**](https://github.com/abyssllll1)

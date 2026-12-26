@@ -79,7 +79,7 @@ The server looks for the models in `models/` first, then in the folder above (th
 ## Deploy free on Streamlit Community Cloud
 
 1. Sign in at [share.streamlit.io](https://share.streamlit.io) with GitHub and click **Create app**.
-2. Pick the repo `muhammadabdullahali05/adversarial-attack-defense`, branch `main`, main file path `website/streamlit_app.py`.
+2. Pick the repo `abyssllll1/adversarial-attack-defense`, branch `main`, main file path `website/streamlit_app.py`.
 3. Click **Deploy**. The first build takes a few minutes because it installs PyTorch.
 
 The free tier puts the app to sleep when nobody uses it; the next visitor clicks a button to wake it up.
@@ -98,6 +98,6 @@ Use `eps=0` for "Test as-is" (no attack added).
 | `POST /api/sweep` | confidence for ε = 0, 2, …, 16 for both models |
 | `POST /api/report` | PDF report |
 
-Part of the [adversarial-attack-defense](https://github.com/muhammadabdullahali05/adversarial-attack-defense) repo, which also has the Streamlit version.
+Part of the [adversarial-attack-defense](https://github.com/abyssllll1/adversarial-attack-defense) repo, which also has the Streamlit version.
 
 Author: **Muhammad Abdullah Ali**
